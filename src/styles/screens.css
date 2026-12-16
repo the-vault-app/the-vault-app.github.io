@@ -109,6 +109,21 @@
   padding: calc(var(--top) + 14px) var(--side) calc(var(--bottom) + 122px);
 }
 
+/* What scrolls under the bar fades into the same sky, instead of showing all around it. */
+.screen::after {
+  content: '';
+  position: fixed;
+  z-index: 9;
+  inset: auto 0 0;
+  height: calc(var(--bottom) + 104px);
+  background: var(--sky), var(--base);
+  background-position: 0 100%;
+  background-size: 100% 100dvh;
+  -webkit-mask-image: linear-gradient(to top, #000 calc(var(--bottom) + 14px), transparent);
+  mask-image: linear-gradient(to top, #000 calc(var(--bottom) + 14px), transparent);
+  pointer-events: none;
+}
+
 .top {
   display: flex;
   align-items: flex-end;
@@ -473,7 +488,7 @@ ul.nested {
 .notes {
   display: grid;
   gap: 8px;
-  margin: 0 8px;
+  margin: 0 6px;
   color: var(--mute);
   font-size: 0.875rem;
   line-height: 1.42;
@@ -678,7 +693,7 @@ ul.nested {
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  margin: 12px 8px 2px;
+  margin: 12px 6px 2px;
 }
 
 .month h2 {
@@ -692,7 +707,7 @@ ul.nested {
 }
 
 .day-head {
-  margin: 4px 8px 0;
+  margin: 4px 6px 0;
 }
 
 .day-head h3 {

@@ -89,6 +89,7 @@ export function PlanSheet({ mode, onClose }: { mode?: Settings['mode'] | undefin
   const { fields, missing, changes } = usePlanForm(data, today, mode);
   return (
     <Sheet title={t.plan.title} onClose={onClose} footer={<SavePlan disabled={missing} changes={changes} />}>
+      <p className="mute">{t.plan.question}</p>
       {fields}
     </Sheet>
   );
