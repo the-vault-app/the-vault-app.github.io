@@ -189,7 +189,7 @@ export const en = {
     withTfsa: 'With your TFSA',
     never: 'More than 2 years',
     learned: (n: number) => `Learned from ${count(n, 'day')} of your own spending. Recent weeks count more.`,
-    goal: (money: string) => `At your weekly number, ${money}, it lasts to your date.`,
+    goal: (money: string) => `At ${money} a week, it lasts until the date you picked.`,
     none: 'The app needs two weeks of your spending to know this. Add a bank statement, or check your balances every Friday.',
   },
 

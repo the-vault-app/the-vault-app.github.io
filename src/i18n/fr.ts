@@ -71,7 +71,7 @@ export const fr: Words = {
   },
 
   kinds: { expense: 'Dépense', income: 'Entrée', transfer: 'Déplacé' },
-  income: { pay: 'Paie', side: 'À côté', benefits: 'Prestations', other: 'Cadeau ou autre' },
+  income: { pay: 'Paie', side: 'Petit boulot', benefits: 'Prestations', other: 'Cadeau ou autre' },
   banks: { scotia: 'Scotia', bmo: 'BMO', wealthsimple: 'Wealthsimple', other: 'Autre' },
   types: { chequing: 'Compte chèques', savings: 'Épargne', cash: 'Comptant', card: 'Carte de crédit', tfsa: 'CELI', loan: 'Prêt' },
   accountName: (bank, type) => `${SHORT[type] ?? type} ${bank}`,
@@ -164,7 +164,7 @@ export const fr: Words = {
     inAccounts: 'Dans tes comptes',
     newOnCards: 'Nouveaux achats sur carte',
     cushion: 'Toujours gardé de côté',
-    addBack: 'Dépensé cette semaine, remis',
+    addBack: 'Dépensé cette semaine, rajouté',
     base: 'À répartir',
     pay: (day) => `Paie jusqu’au ${day}`,
     bills: (day) => `Factures jusqu’au ${day}`,
@@ -195,7 +195,7 @@ export const fr: Words = {
     withTfsa: 'Avec ton CELI',
     never: 'Plus de 2 ans',
     learned: (n) => `Appris de ${count(n, 'jour')} de tes propres dépenses. Les semaines récentes comptent plus.`,
-    goal: (money) => `À ton montant de la semaine, ${money}, l’argent dure jusqu’à ta date.`,
+    goal: (money) => `À ${money} par semaine, ton argent dure jusqu’à la date que tu as choisie.`,
     none: 'L’app a besoin de deux semaines de tes dépenses pour le savoir. Ajoute un relevé, ou vérifie tes soldes chaque vendredi.',
   },
 

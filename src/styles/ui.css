@@ -748,6 +748,29 @@ button.row:active:not(:disabled) {
   padding: 6px 16px calc(var(--bottom) + 22px);
 }
 
+/* Once it's scrolled, the top fades out under the title instead of being cut. */
+@property --edge {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@supports (animation-timeline: scroll(self)) {
+  .sheet-body {
+    -webkit-mask-image: linear-gradient(transparent, #000 var(--edge));
+    mask-image: linear-gradient(transparent, #000 var(--edge));
+    animation: edge linear both;
+    animation-timeline: scroll(self);
+    animation-range: 0 18px;
+  }
+}
+
+@keyframes edge {
+  to {
+    --edge: 18px;
+  }
+}
+
 /* Loose text lines up with the title above it. */
 .sheet-body > p,
 .sheet-body > .stack > p {
