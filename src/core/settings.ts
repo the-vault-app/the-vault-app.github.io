@@ -1,14 +1,14 @@
 import type { Settings } from '../data/model';
-import { addDays, FRIDAY, type ISODate } from './dates';
+import { addDays, FRIDAY, type ISODate, weekStartOf } from './dates';
 
-/** Twelve weeks, until you pick another date. */
-export const FIRST_TARGET_WEEKS = 12;
+/** Until you pick another date. The week you start in is the first one. */
+const FIRST_WEEKS = 12;
 
 export const freshSettings = (today: ISODate, createdAt = 0): Settings => ({
   id: 'settings',
   mode: 'savings',
   modeSince: today,
-  target: addDays(today, FIRST_TARGET_WEEKS * 7 - 1),
+  target: addDays(weekStartOf(today), FIRST_WEEKS * 7 - 1),
   weeklySavings: 0,
   cushion: 0,
   weekStartsOn: FRIDAY,

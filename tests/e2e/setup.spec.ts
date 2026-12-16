@@ -33,14 +33,16 @@ test('the first start ends on the weekly number', async ({ page }) => {
   await page.getByRole('button', { name: t.go.next }).click();
 
   await expect(page.getByRole('heading', { name: t.setup.planTitle })).toBeVisible();
-  // From Friday the 15th to February 13: 13 weeks. 1840.25 minus three card payments of 90.
-  await expect(page.locator('.result .sr')).toHaveText('$120 a week');
-  await page.getByRole('button', { name: t.plan.less }).click();
+  // From Friday the 15th to February 6: 12 weeks. 1840.25 minus three card payments of 90.
+  await expect(page.locator('.stepper b')).toHaveText('12 weeks');
   await expect(page.locator('.result .sr')).toHaveText('$130 a week');
+  // To January 30: 11 weeks, and two payments.
+  await page.getByRole('button', { name: t.plan.less }).click();
+  await expect(page.locator('.result .sr')).toHaveText('$150 a week');
   await page.getByRole('button', { name: t.setup.finish }).click();
 
   const { weekly, settings, row, tab } = hands(page, t);
-  await expect(weekly).toHaveText('$130');
+  await expect(weekly).toHaveText('$150');
   await expect(page.locator('.stat').nth(1)).toContainText('$90');
   await settings();
   await expect(row('Scotia chequing')).toContainText('$1,840.25');
@@ -75,7 +77,7 @@ test('everything can be skipped and done later', async ({ page }) => {
   await page.getByRole('button', { name: t.setup.skip }).click();
   await page.getByRole('button', { name: t.setup.finish }).click();
   await page.getByRole('button', { name: t.home.startButton }).click();
-  await page.getByLabel('Scotia chequing').fill('1300');
+  await page.getByLabel('Scotia chequing').fill('1200');
   await page.locator('dialog').getByRole('button', { name: t.setup.finish }).click();
   await closed();
   await expect(weekly).toHaveText('$100');

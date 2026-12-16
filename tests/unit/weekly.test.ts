@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, test } from 'vitest';
-import { addDays, weekEndOf, weekStartOf } from '../../src/core/dates';
+import { addDays, diffDays, weekEndOf, weekStartOf } from '../../src/core/dates';
+import { freshSettings } from '../../src/core/settings';
 import { type DatedMoney, planWeek, type WeekInput } from '../../src/core/weekly';
 
 // 2030-11-01 is a Friday: the first day of a week.
@@ -9,6 +10,13 @@ const plan = (more: Partial<WeekInput> = {}) =>
   planWeek({ today: FRIDAY, available: 120000, spent: 0, bills: [], until: addDays(FRIDAY, 83), ...more });
 
 describe('living off savings', () => {
+  test('a new plan is twelve weeks, whatever the day you start', () => {
+    for (let day = 0; day < 7; day++) {
+      const today = addDays(FRIDAY, day);
+      expect(diffDays(weekStartOf(today), freshSettings(today).target) + 1).toBe(12 * 7);
+    }
+  });
+
   test('shares the money evenly until the target date', () => {
     expect(plan()).toMatchObject({ start: FRIDAY, end: '2030-11-07', daysLeft: 7, allowance: 10000, safe: 10000, over: 0, short: null });
   });
