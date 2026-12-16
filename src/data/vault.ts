@@ -4,7 +4,7 @@ import { importKey, open, openBytes, seal, sealBytes } from '../crypto/cipher';
 import { KDF, type KdfSettings, keyFromSecret, keyFromSensor } from '../crypto/kdf';
 import { devicePasskeys, type Passkeys } from '../crypto/passkey';
 import { type SealedRecord, VaultDB } from './db';
-import { applyChanges, type Change, emptyData, type Kind, KINDS, type VaultData } from './model';
+import { applyChanges, type Change, emptyData, type Kind, KINDS, newId, type VaultData } from './model';
 
 export type VaultStatus = 'loading' | 'new' | 'locked' | 'open';
 
@@ -43,9 +43,14 @@ const labelOf = (kind: Kind, id: string) => `${kind}:${id}`;
 /**
  * Holds everything, encrypted on disk and decrypted in memory while open.
  * One random key encrypts the records. The PIN, and the fingerprint if added, each lock a copy of that key.
+ *
+ * The app can be open twice: installed, and in the browser tab it came from. Each window has its own copy in memory,
+ * so only the one opened last may save. The others find out, and lock.
  */
 export class Vault {
   private readonly deps: Deps;
+  /** This window. */
+  private readonly id = newId();
   private state: VaultState = { status: 'loading', data: null, fingerprint: false };
   private key: CryptoKey | null = null;
   private readonly listeners = new Set<() => void>();
@@ -72,6 +77,20 @@ export class Vault {
     this.set({ status: pin ? 'locked' : 'new', data: null, fingerprint: !!fingerprint });
   }
 
+  /** Looks again at what is really on the phone. Another window may have opened it, set it up, replaced it or erased it. */
+  async refresh(): Promise<void> {
+    const before = this.state;
+    const { db } = this.deps;
+    const [pin, fingerprint, window] = await Promise.all([db.row('pin'), db.row('fingerprint'), db.row('window')]);
+    // Something happened here meanwhile: what was just read may be older.
+    if (this.state !== before) return this.refresh();
+    if (before.status === 'loading' || (before.status === 'open' && pin && window?.id === this.id)) return;
+    const next: VaultState = { status: pin ? 'locked' : 'new', data: null, fingerprint: !!fingerprint };
+    if (next.status === before.status && next.fingerprint === before.fingerprint) return;
+    this.key = null;
+    this.set(next);
+  }
+
   // --- Opening and closing ------------------------------------------------
 
   async create(pin: string, changes: readonly Change[]): Promise<void> {
@@ -87,20 +106,25 @@ export class Vault {
   /** Checks a PIN and gives back the raw data key. Counts the try before checking, so quitting mid-check gains nothing. */
   private async checkPin(pin: string): Promise<{ result: Unlock; raw?: Bytes }> {
     const { db, now, deriveKey } = this.deps;
-    const until = await this.waitUntil();
-    if (until) return { result: { ok: false, reason: 'wait', until } };
-    const row = await db.row('pin');
-    if (!row) throw new Error('No vault yet');
-    const fails = ((await db.row('tries'))?.fails ?? 0) + 1;
-    const wait = waitAfter(fails);
-    const nextUntil = wait ? now() + wait : 0;
-    await db.meta.put({ key: 'tries', fails, until: nextUntil });
+    // In one go, so two windows can't count their tries as the same one.
+    const { row, fails, until } = await db.transaction('rw', db.meta, async () => {
+      const row = await db.row('pin');
+      if (!row) throw new Error('No vault yet');
+      const tries = await db.row('tries');
+      if (tries && tries.until > now()) return { until: tries.until };
+      const fails = (tries?.fails ?? 0) + 1;
+      const wait = waitAfter(fails);
+      const until = wait ? now() + wait : 0;
+      await db.meta.put({ key: 'tries', fails, until });
+      return { row, fails, until };
+    });
+    if (!row) return { result: { ok: false, reason: 'wait', until } };
     const pinKey = await deriveKey(pin, row.salt, row.kdf);
     let raw: Bytes;
     try {
       raw = await openBytes(pinKey, row, KEY_LABEL);
     } catch {
-      return { result: nextUntil ? { ok: false, reason: 'wait', until: nextUntil } : { ok: false, reason: 'wrong', left: FREE_TRIES - fails } };
+      return { result: until ? { ok: false, reason: 'wait', until } : { ok: false, reason: 'wrong', left: FREE_TRIES - fails } };
     }
     await db.meta.delete('tries');
     return { result: { ok: true }, raw };
@@ -133,7 +157,11 @@ export class Vault {
     await this.queue;
     const key = await importKey(raw);
     raw.fill(0);
-    const rows = await this.deps.db.records.toArray();
+    const { db } = this.deps;
+    const rows = await db.transaction('rw', db.meta, db.records, async () => {
+      await db.meta.put({ key: 'window', id: this.id });
+      return db.records.toArray();
+    });
     const changes = await Promise.all(
       rows.map(async (row) => ({ kind: row.kind, id: row.id, value: await open(key, row, labelOf(row.kind, row.id)) }) as Change),
     );
@@ -210,9 +238,26 @@ export class Vault {
 
   /** Runs one thing after the other. A late save never lands on top of a restored or erased vault. */
   private alone<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(work);
+    const run = this.queue.then(work).catch(async (problem) => {
+      await this.refresh().catch(() => {});
+      throw problem;
+    });
     this.queue = run.catch(() => {});
     return run;
+  }
+
+  /** Throws once another window has opened it: what this one shows may be old by then. */
+  private async checkWindow(): Promise<void> {
+    if ((await this.deps.db.row('window'))?.id !== this.id) throw new Error('Open in another window');
+  }
+
+  /** Writes everything or nothing. */
+  private write(work: () => Promise<void>): Promise<void> {
+    const { db } = this.deps;
+    return db.transaction('rw', db.meta, db.records, async () => {
+      await this.checkWindow();
+      await work();
+    });
   }
 
   /** Each save sees the result of the one before. Memory changes only once the phone has saved. */
@@ -224,10 +269,10 @@ export class Vault {
       const changes = work(data);
       if (!changes.length) return;
       const { puts, drops } = await this.sealAll(key, changes);
-      const { db } = this.deps;
-      await db.transaction('rw', db.records, async () => {
-        if (drops.length) await db.records.bulkDelete(drops);
-        if (puts.length) await db.records.bulkPut(puts);
+      const { records } = this.deps.db;
+      await this.write(async () => {
+        if (drops.length) await records.bulkDelete(drops);
+        if (puts.length) await records.bulkPut(puts);
       });
       if (this.key === key) this.set({ data: applyChanges(data, changes) });
     });
@@ -240,7 +285,7 @@ export class Vault {
   // --- Backup ---------------------------------------------------------------
 
   async exportBackup(password: string): Promise<string> {
-    await this.queue;
+    await this.alone(() => this.checkWindow());
     const { data } = this.state;
     if (!data) throw new Error('The vault is locked');
     const records = KINDS.flatMap((kind) => [...(data[kind] as ReadonlyMap<string, unknown>)].map(([id, value]) => ({ kind, id, value })));
@@ -261,10 +306,10 @@ export class Vault {
       const { key } = this;
       if (!key) throw new Error('A new PIN is needed');
       const { puts } = await this.sealAll(key, backup.changes);
-      const { db } = this.deps;
-      await db.transaction('rw', db.records, async () => {
-        await db.records.clear();
-        await db.records.bulkPut(puts);
+      const { records } = this.deps.db;
+      await this.write(async () => {
+        await records.clear();
+        await records.bulkPut(puts);
       });
       if (this.key === key) this.set({ data: applyChanges(emptyData(), backup.changes) });
     });
@@ -278,9 +323,12 @@ export class Vault {
       raw.fill(0);
       const { puts } = await this.sealAll(key, changes);
       const { db } = this.deps;
+      const first = this.state.status === 'new';
       await db.transaction('rw', db.meta, db.records, async () => {
+        // A welcome screen can stay open while you set it up in another window. Nothing may be lost to it.
+        if (first && (await db.row('pin'))) throw new Error('Set up in another window');
         await Promise.all([db.meta.clear(), db.records.clear()]);
-        await db.meta.put(pinRow);
+        await db.meta.bulkPut([pinRow, { key: 'window', id: this.id }]);
         await db.records.bulkPut(puts);
       });
       this.key = key;

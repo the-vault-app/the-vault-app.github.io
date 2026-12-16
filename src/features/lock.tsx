@@ -1,7 +1,7 @@
 import { Fingerprint } from 'lucide-react';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useLang } from '../app/lang';
-import { holdLock, useVault, vault, wasLockedByHand } from '../app/vault';
+import { holdLock, useVault, vault, wasLockedOnPurpose } from '../app/vault';
 import { Button, IconButton } from '../ui/bits';
 import { Logo } from '../ui/Logo';
 import { PinPad } from '../ui/PinPad';
@@ -47,7 +47,7 @@ export function Lock() {
   };
 
   // Asks by itself, once each time you come back to the app.
-  const asked = useRef(wasLockedByHand());
+  const asked = useRef(wasLockedOnPurpose());
   const ask = useEffectEvent(() => {
     if (document.visibilityState === 'hidden') asked.current = false;
     else if (fingerprint && !asked.current && !sheet) {

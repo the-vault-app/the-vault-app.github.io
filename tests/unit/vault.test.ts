@@ -323,3 +323,80 @@ test('erasing leaves nothing behind', async () => {
   const db = new VaultDB(name);
   expect((await db.meta.count()) + (await db.records.count())).toBe(0);
 });
+
+// The installed app, and the browser tab it came from.
+describe('open in two windows', () => {
+  const two = async () => {
+    const name = freshName();
+    const [app, tab] = [await load(name), await load(name)];
+    await app.create('135790', [put('rule', rule('r1', 'epicerie test'))]);
+    return { name, app, tab };
+  };
+
+  test('a welcome screen left open can’t set it up a second time', async () => {
+    const { app, tab } = await two();
+    await expect(tab.create('246802', [])).rejects.toThrow();
+    expect(tab.getState().status).toBe('locked');
+    expect(await tab.unlockWithPin('135790')).toEqual({ ok: true });
+    expect(kept(tab)).toEqual(['r1']);
+    expect(app.getState().data!.rule.size).toBe(1);
+  });
+
+  test('a welcome screen left open can’t put an old backup over it', async () => {
+    const { app, tab } = await two();
+    const old = await tab.readBackup(await app.exportBackup('my backup words'), 'my backup words');
+    await app.commit([put('rule', rule('r2', 'boulangerie test'))]);
+    await expect(tab.restore(old, '246802')).rejects.toThrow();
+    expect(await tab.unlockWithPin('135790')).toEqual({ ok: true });
+    expect(kept(tab)).toEqual(['r1', 'r2']);
+  });
+
+  test('only the one you opened last can save, so nothing old lands on top of something new', async () => {
+    const { name, app } = await two();
+    const tab = await load(name);
+    await tab.unlockWithPin('135790');
+    await tab.commit([put('rule', rule('r1', 'changed in the tab'))]);
+
+    await expect(app.update((data) => [put('rule', { ...data.rule.get('r1')!, categoryId: 'fun' })])).rejects.toThrow();
+    expect(app.getState()).toMatchObject({ status: 'locked', data: null });
+    await app.unlockWithPin('135790');
+    expect(app.getState().data!.rule.get('r1')).toMatchObject({ merchant: 'changed in the tab', categoryId: 'groceries' });
+    await app.commit([put('rule', rule('r2', 'boulangerie test'))]);
+    await expect(tab.commit([put('rule', rule('r3', 'librairie test'))])).rejects.toThrow();
+    expect(kept(app)).toEqual(['r1', 'r2']);
+  });
+
+  test('a window you left behind can’t make an old backup, or restore one', async () => {
+    const { name, app } = await two();
+    const backup = await app.readBackup(await app.exportBackup('my backup words'), 'my backup words');
+    const tab = await load(name);
+    await tab.unlockWithPin('135790');
+    await tab.commit([put('rule', rule('r2', 'boulangerie test'))]);
+    await expect(app.exportBackup('my backup words')).rejects.toThrow();
+    await app.unlockWithPin('135790');
+    await expect(tab.restore(backup)).rejects.toThrow();
+    expect(kept(app)).toEqual(['r1', 'r2']);
+  });
+
+  test('a window left open can’t write into a vault that was replaced or erased', async () => {
+    const { name, app } = await two();
+    const tab = await load(name);
+    await tab.restore(await tab.readBackup(await app.exportBackup('my backup words'), 'my backup words'), '246802');
+    await expect(app.commit([put('rule', rule('r2', 'boulangerie test'))])).rejects.toThrow();
+    const again = await load(name);
+    expect(await again.unlockWithPin('246802')).toEqual({ ok: true });
+    expect(kept(again)).toEqual(['r1']);
+
+    await tab.erase();
+    await expect(again.commit([put('rule', rule('r2', 'boulangerie test'))])).rejects.toThrow();
+    expect(again.getState().status).toBe('new');
+    expect(await new VaultDB(name).records.count()).toBe(0);
+  });
+
+  test('two wrong PINs at the same moment count as two', async () => {
+    const { name, app } = await two();
+    const tab = await load(name);
+    await Promise.all([app.testPin('111113'), tab.unlockWithPin('111114')]);
+    expect(await tab.unlockWithPin('111115')).toEqual({ ok: false, reason: 'wrong', left: 2 });
+  });
+});

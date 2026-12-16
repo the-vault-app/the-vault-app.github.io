@@ -13,7 +13,9 @@ export interface SealedRecord extends Sealed {
 export type MetaRow =
   | ({ key: 'pin'; salt: Bytes; kdf: KdfSettings } & Sealed)
   | ({ key: 'fingerprint'; credentialId: Bytes; salt: Bytes } & Sealed)
-  | { key: 'tries'; fails: number; until: number };
+  | { key: 'tries'; fails: number; until: number }
+  /** The window that opened it last. Only that one may save. */
+  | { key: 'window'; id: string };
 
 export class VaultDB extends Dexie {
   readonly meta!: Table<MetaRow, string>;

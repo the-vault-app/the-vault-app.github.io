@@ -9,19 +9,38 @@ export const useVault = (): VaultState => useSyncExternalStore(vault.subscribe, 
 const autoLock = createAutoLock({ lock: () => vault.lock(), minutes: () => getPrefs().lockAfter });
 export const holdLock = autoLock.hold;
 
-document.addEventListener('visibilitychange', () => (document.visibilityState === 'hidden' ? autoLock.left() : autoLock.back()));
-
-/** You locked it yourself: asking for your fingerprint right away would undo that. */
-let byHand = false;
+/** You locked it yourself, or you're in another window now: asking for your fingerprint right away would undo that. */
+let onPurpose = false;
 export function lockNow(): void {
-  byHand = true;
+  onPurpose = true;
   vault.lock();
 }
-export function wasLockedByHand(): boolean {
-  const was = byHand;
-  byHand = false;
+export function wasLockedOnPurpose(): boolean {
+  const was = onPurpose;
+  onPurpose = false;
   return was;
 }
+
+const look = () => vault.refresh().catch(() => {});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') return autoLock.left();
+  autoLock.back();
+  void look();
+});
+
+// The app can be open twice. Windows tell each other when something happened, then look at what is on the phone.
+const others = new BroadcastChannel('the-vault');
+others.addEventListener('message', () => {
+  onPurpose = vault.getState().status === 'open';
+  void look().then(() => vault.getState().status === 'open' && (onPurpose = false));
+});
+let last = vault.getState();
+vault.subscribe(() => {
+  const now = vault.getState();
+  if (now.status !== last.status || now.fingerprint !== last.fingerprint) others.postMessage('look');
+  last = now;
+});
 
 /** Keeps the app open while this is on screen and you look something up elsewhere. */
 export const useHoldLock = (): void => useEffect(() => autoLock.hold(), []);
