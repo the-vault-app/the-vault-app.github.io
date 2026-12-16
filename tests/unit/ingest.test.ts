@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'vitest';
+import { freshSettings } from '../../src/core/settings';
+import { deleteAccount } from '../../src/data/actions';
 import { type Account, applyChanges, type Change, emptyData, put, type Rule, type Transaction, type VaultData } from '../../src/data/model';
 import { reviewStatement, saveReview, undoImport } from '../../src/sources/ingest';
 import type { ParsedLine, ParsedStatement } from '../../src/sources/types';
@@ -25,7 +27,7 @@ const quick = (more: Partial<Transaction> = {}): Transaction => ({
 });
 const world = (...changes: Parameters<typeof applyChanges>[1]): VaultData => applyChanges(emptyData(), changes);
 const importInto = (data: VaultData, s: ParsedStatement, hash = 'h1') => {
-  const review = reviewStatement(s, data, { hash, at: AT });
+  const review = reviewStatement(s, data, { hash, at: AT + data.import.size });
   return { review, data: applyChanges(data, saveReview(review)) };
 };
 const txs = (data: VaultData) => [...data.transaction.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.cents - b.cents));
@@ -319,5 +321,159 @@ describe('undo', () => {
     const { data } = importInto(world(), statement([buy('2030-11-02', -450)]));
     const after = applyChanges(data, undoImport([...data.import.values()][0]!, data));
     expect(after.account.size).toBe(0);
+  });
+
+  describe('more than one statement', () => {
+    const november = statement([buy('2030-11-02', -2000)]);
+    const december = statement([buy('2030-12-02', -3000)], { opening: 98000, from: '2030-12-01', to: '2030-12-31' });
+    const importAll = (data: VaultData, ...statements: ParsedStatement[]) => statements.reduce((before, s, i) => importInto(before, s, `h${i}`).data, data);
+    const remove = (data: VaultData, { to }: ParsedStatement) => applyChanges(data, undoImport([...data.import.values()].find((batch) => batch.to === to)!, data));
+    const only = (data: VaultData) => [...data.account.values()][0];
+
+    test('removed oldest first, they leave nothing behind', () => {
+      const left = remove(importAll(world(), november, december), november);
+      expect(only(left)).toMatchObject({ balance: 95000, balanceDate: '2030-12-31' });
+      const empty = remove(left, december);
+      expect([empty.account.size, empty.transaction.size, empty.snapshot.size, empty.import.size]).toEqual([0, 0, 0, 0]);
+    });
+
+    test('removed oldest first, your account goes back to what you typed', () => {
+      const typed = world(put('account', account()));
+      const back = remove(remove(importAll(typed, november, december), november), december);
+      expect(back.account.get('chq')).toEqual(typed.account.get('chq'));
+    });
+
+    test('a balance you typed in between comes back', () => {
+      const first = importInto(world(), november).data;
+      const typed = applyChanges(first, [put('account', { ...only(first)!, balance: 70000, balanceDate: '2030-12-01', balanceFrom: 'you' })]);
+      const back = remove(remove(importAll(typed, december), november), december);
+      expect(only(back)).toMatchObject({ balance: 70000, balanceDate: '2030-12-01', balanceFrom: 'you' });
+    });
+
+    test('removing the newest goes back to the one before, whatever the order you added them in', () => {
+      const back = remove(importAll(world(), december, november), december);
+      expect(only(back)).toMatchObject({ balance: 98000, balanceDate: '2030-11-30', balanceFrom: 'statement' });
+      expect(remove(back, november).account.size).toBe(0);
+    });
+
+    test('on a card, what you owed back then counts as old debt', () => {
+      const card = (from: string, to: string, opening: number) => statement([{ date: from, type: '', text: 'BIDULE.COM 123', cents: -5000 }], { type: 'card', last4: '1234', opening, from, to });
+      const [first, second] = [card('2030-11-01', '2030-11-30', -10000), card('2030-12-01', '2030-12-31', -15000)];
+      expect(only(remove(importAll(world(), second, first), second))).toMatchObject({ balance: -15000, carried: 15000, balanceDate: '2030-11-30' });
+    });
+
+    test('a purchase you typed keeps its account', () => {
+      const first = importInto(world(), november).data;
+      const typed = applyChanges(first, [put('transaction', quick({ accountId: only(first)!.id, date: '2030-12-02', cents: -3000 }))]);
+      const back = remove(remove(importAll(typed, december), november), december);
+      expect(txs(back)).toMatchObject([{ id: 'q1', source: 'quick' }]);
+      expect(back.account.has(txs(back)[0]!.accountId)).toBe(true);
+    });
+  });
+
+  test('what you changed on the account since stays', () => {
+    const { data } = importInto(world(put('account', account())), statement([buy('2030-11-02', -2000)]));
+    const changed = applyChanges(data, [put('account', { ...data.account.get('chq')!, name: 'Rent', spendable: false })]);
+    const after = applyChanges(changed, undoImport([...changed.import.values()][0]!, changed));
+    expect(after.account.get('chq')).toMatchObject({ name: 'Rent', spendable: false, balance: 50000, balanceFrom: 'you' });
+  });
+
+  test('a balance you typed yourself stays in the history', () => {
+    const typed = { id: 'chq:2030-11-30', accountId: 'chq', date: '2030-11-30', cents: 98000, from: 'you' as const };
+    const { data } = importInto(world(put('account', account()), put('snapshot', typed)), statement([buy('2030-11-02', -2000)]));
+    const after = applyChanges(data, undoImport([...data.import.values()][0]!, data));
+    expect([...after.snapshot.values()]).toEqual([typed]);
+  });
+
+  test('whatever the order you add and remove them in, nothing is lost and nothing is left', () => {
+    const months = [
+      statement([buy('2030-10-05', -1250), buy('2030-10-20', -4000)], { from: '2030-10-01', to: '2030-10-31' }),
+      statement([buy('2030-11-04', -1250), buy('2030-11-20', -7000)], { opening: 94750 }),
+      statement([buy('2030-12-04', -2500), buy('2030-12-20', -1500)], { opening: 86500, from: '2030-12-01', to: '2030-12-31' }),
+    ];
+    const gap: Transaction = {
+      id: 'gap', accountId: 'chq', date: '2030-12-06', since: '2030-11-10', cents: -30000, kind: 'expense', name: '', merchant: 'adjustment',
+      categoryId: 'other', categoryBy: 'auto', source: 'adjustment', createdAt: 6,
+    };
+    const typed = world(
+      put('account', account({ balance: 70000, balanceDate: '2030-12-06' })),
+      put('snapshot', { id: 'chq:2030-12-06', accountId: 'chq', date: '2030-12-06', cents: 70000, from: 'you' }),
+      put('snapshot', { id: 'chq:2030-11-30', accountId: 'chq', date: '2030-11-30', cents: 90000, from: 'you' }),
+      put('transaction', quick()), put('transaction', quick({ id: 'q2', date: '2030-12-02', cents: -2500 })), put('transaction', gap),
+    );
+    const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    for (const before of [world(), typed]) {
+      for (const added of orders) {
+        for (const removed of orders) {
+          let data = added.reduce((now, i) => importInto(now, months[i]!, `h${i}`).data, before);
+          expect(data.import.size).toBe(3);
+          for (const i of removed) data = applyChanges(data, undoImport([...data.import.values()].find((batch) => batch.to === months[i]!.to)!, data));
+          expect(data, `added ${added}, removed ${removed}`).toEqual(before);
+        }
+      }
+    }
+  });
+
+  test('"not tracked" money stays away while a newer statement still explains it', () => {
+    const gap: Transaction = {
+      id: 'gap', accountId: 'chq', date: '2030-12-06', since: '2030-11-10', cents: -30000, kind: 'expense', name: '', merchant: 'adjustment',
+      categoryId: 'other', categoryBy: 'auto', source: 'adjustment', createdAt: 6,
+    };
+    const typed = world(put('account', account({ balance: 70000, balanceDate: '2030-12-06' })), put('transaction', gap));
+    const november = importInto(typed, statement([buy('2030-11-20', -7000)]), 'h1').data;
+    expect(november.transaction.get('gap')).toMatchObject({ cents: -23000 });
+    const both = importInto(november, statement([buy('2030-12-04', -2500)], { from: '2030-12-01', to: '2030-12-31' }), 'h2').data;
+    expect(both.transaction.has('gap')).toBe(false);
+    const [first, second] = [...both.import.values()];
+    const left = applyChanges(both, undoImport(first!, both));
+    expect(left.transaction.has('gap')).toBe(false);
+    expect(applyChanges(left, undoImport(second!, left)).transaction.get('gap')).toEqual(gap);
+  });
+
+  test('tapping Remove twice changes nothing more', () => {
+    const { data } = importInto(world(put('account', account())), statement([buy('2030-11-02', -2000)]));
+    const [batch] = [...data.import.values()];
+    const after = applyChanges(data, undoImport(batch!, data));
+    expect(undoImport(batch!, after)).toEqual([]);
+  });
+
+  test('something you typed on an account you deleted since doesn’t come back', () => {
+    const before = world(put('account', account()), put('account', account({ id: 'other', bank: 'bmo', last4: '7777' })), put('transaction', quick({ accountId: 'other' })));
+    const { data } = importInto(before, statement([buy('2030-11-04', -1250)]));
+    expect(txs(data)).toMatchObject([{ id: 'q1', accountId: 'chq' }]);
+    const without = applyChanges(data, deleteAccount(data, 'other'));
+    const after = applyChanges(without, undoImport([...without.import.values()][0]!, without));
+    expect(after.transaction.size).toBe(0);
+  });
+
+  test('when the account goes too, nothing keeps pointing to it', () => {
+    const { data } = importInto(world(put('settings', { ...freshSettings('2030-11-01'), pay: { cents: 64000, cadence: 'weekly', anchor: '2030-11-01' } })), statement([buy('2030-11-02', -2000)]));
+    const [made] = [...data.account.values()];
+    const settings = data.settings.get('settings')!;
+    const used = applyChanges(data, [
+      put('settings', { ...settings, quickAccountId: made!.id, pay: { ...settings.pay!, accountId: made!.id } }),
+      put('recurring', makeRepeat({ accountId: made!.id })),
+    ]);
+    const after = applyChanges(used, undoImport([...used.import.values()][0]!, used));
+    expect(after.account.size).toBe(0);
+    expect(after.settings.get('settings')).toMatchObject({ quickAccountId: undefined, pay: { cents: 64000, accountId: undefined } });
+    expect(after.recurring.get('piano')).toMatchObject({ accountId: undefined });
+  });
+
+  test('a balance you typed since keeps the account', () => {
+    const { data } = importInto(world(), statement([buy('2030-11-02', -2000)]));
+    const [made] = [...data.account.values()];
+    const typed = applyChanges(data, [put('account', { ...made!, balance: 98000, balanceDate: '2030-12-10', balanceFrom: 'you' })]);
+    const after = applyChanges(typed, undoImport([...typed.import.values()][0]!, typed));
+    expect([...after.account.values()]).toMatchObject([{ balance: 98000, balanceFrom: 'you' }]);
+  });
+
+  test('after removing a wrong statement, the right one still finds your account', () => {
+    const typed = world(put('account', account({ balanceDate: '2030-12-10' })));
+    const wrong = importInto(typed, statement([buy('2030-11-02', -2000)], { last4: '9999' })).data;
+    expect(wrong.account.get('chq')).toMatchObject({ last4: '9999' });
+    const cleaned = applyChanges(wrong, undoImport([...wrong.import.values()][0]!, wrong));
+    expect(cleaned.account.get('chq')).toEqual(typed.account.get('chq'));
+    expect([...importInto(cleaned, statement([buy('2030-11-03', -1000)])).data.account.keys()]).toEqual(['chq']);
   });
 });

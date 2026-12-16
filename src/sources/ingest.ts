@@ -4,10 +4,12 @@ import { type Identity, identify, isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
 import { linkRepeats } from '../core/repeats';
 import { fold } from '../core/text';
+import { deleteAccount } from '../data/actions';
 import {
   type Account,
   applyChanges,
   type BalanceSnapshot,
+  chain,
   type Change,
   drop,
   type ImportBatch,
@@ -378,29 +380,50 @@ export function reviewAll(files: readonly StatementFile[], data: VaultData, { at
     });
 }
 
-/** Puts everything back the way it was before that import. */
-export function undoImport(batch: ImportBatch, data: VaultData): Change[] {
-  const changes: Change[] = [];
-  const imported = [...data.transaction.values()].filter((tx) => tx.importId === batch.id);
-  for (const tx of imported) changes.push(drop('transaction', tx.id));
-  for (const tx of batch.replaced) changes.push(put('transaction', tx));
-  changes.push(drop('import', batch.id));
+/** Takes an import back out, even from under newer ones. Everything you typed comes back. */
+export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
+  const batch = data.import.get(id);
+  if (!batch) return [];
+  const changes: Change[] = [drop('import', id)];
+  for (const tx of data.transaction.values()) if (tx.importId === id) changes.push(drop('transaction', tx.id));
 
-  const others = [...data.import.values()].filter((other) => other.id !== batch.id && other.accountId === batch.accountId);
+  const others = [...data.import.values()].filter((other) => other.id !== id && other.accountId === batch.accountId);
+  const newer = others.filter((other) => other.at > batch.at || (other.at === batch.at && other.to >= batch.to)).sort((a, b) => a.at - b.at || (a.to < b.to ? -1 : 1));
+  const found = batch.accountBefore;
+  const leftByThis = (account: Account | null) => account?.balanceFrom === 'statement' && account.balanceDate === batch.to;
+  /** The account without what this statement said. Its number and rate go too, unless a newer one repeated them. */
+  const without = (account: Account | null, next: boolean): Account | null => {
+    const left = leftByThis(account) ? found : account;
+    return left && found && next ? { ...left, last4: found.last4, apr: found.apr, creditLimit: found.creditLimit } : left;
+  };
+
+  // Newer ones remember how this one left things. From now on they remember how things were before it.
+  const before = new Map(batch.replaced.map((tx) => [tx.id, tx]));
+  newer.forEach((other, i) => {
+    const replaced = other.replaced.map((tx) => {
+      const first = before.get(tx.id) ?? tx;
+      before.delete(tx.id);
+      return first;
+    });
+    changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0) }));
+  });
+  for (const tx of before.values()) if (data.account.has(tx.accountId)) changes.push(put('transaction', tx));
+
   for (const date of [addDays(batch.from, -1), batch.to]) {
+    const snapshot = data.snapshot.get(`${batch.accountId}:${date}`);
     const stillUsed = others.some((other) => other.to === date || addDays(other.from, -1) === date);
-    const id = `${batch.accountId}:${date}`;
-    if (!stillUsed && data.snapshot.has(id)) changes.push(drop('snapshot', id));
+    if (snapshot?.from === 'statement' && !stillUsed) changes.push(drop('snapshot', snapshot.id));
   }
 
   const account = data.account.get(batch.accountId);
   if (!account) return changes;
-  const leftover = [...data.transaction.values()].some((tx) => tx.accountId === account.id && tx.importId !== batch.id);
-  if (!batch.accountBefore && !others.length && !leftover) {
-    changes.push(drop('account', account.id));
-    for (const bill of data.recurring.values()) if (bill.debtId === account.id && bill.from === 'statement') changes.push(drop('recurring', bill.id));
-  } else if (batch.accountBefore && account.balanceFrom === 'statement' && account.balanceDate === batch.to) {
-    changes.push(put('account', { ...batch.accountBefore, name: account.name }));
+  let back = without(account, !newer.length);
+  // When its balance came from this statement, it goes back to the newest one that's left.
+  for (const { to, closing, at } of leftByThis(account) ? others : []) {
+    if (back && back.balanceDate >= to) continue;
+    back = { ...account, balance: closing, balanceDate: to, balanceAt: at, ...(account.type === 'card' && { carried: Math.max(0, -closing) }) };
   }
-  return changes;
+  if (back) return back === account ? changes : [...changes, put('account', { ...back, name: account.name, spendable: account.spendable })];
+  const inUse = [...applyChanges(data, changes).transaction.values()].some((tx) => tx.accountId === account.id);
+  return inUse ? changes : chain(data, () => changes, (rest) => deleteAccount(rest, account.id));
 }
