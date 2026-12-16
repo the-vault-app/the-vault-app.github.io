@@ -43,7 +43,7 @@ function CategoryForm({ old, onDone }: { old: Category | null; onDone: () => voi
   const { act } = useApp();
   const { t } = useLang();
   const [name, setName] = useState(old?.name ?? '');
-  const [icon, setIcon] = useState(old?.icon ?? OWN_ICONS[0]!);
+  const [icon, setIcon] = useState<string>(old?.icon ?? OWN_ICONS[0]);
   const ready = name.trim().length > 0;
   const save = () => {
     const values = { name: name.trim(), icon };
@@ -65,7 +65,7 @@ function CategoryForm({ old, onDone }: { old: Category | null; onDone: () => voi
         {OWN_ICONS.map((option) => {
           const Icon = iconNamed(option);
           return (
-            <button key={option} type="button" role="radio" aria-checked={icon === option} aria-label={option} className={cx('disc', icon === option && 'on')} onClick={() => setIcon(option)}>
+            <button key={option} type="button" role="radio" aria-checked={icon === option} aria-label={t.category.icons[option]} className={cx('disc', icon === option && 'on')} onClick={() => setIcon(option)}>
               <Icon size={20} strokeWidth={1.9} aria-hidden />
             </button>
           );

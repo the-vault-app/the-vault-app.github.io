@@ -2,6 +2,7 @@ import type { BuiltinCategory } from '../core/categories';
 import type { Operation } from '../core/merchants';
 import type { Cadence } from '../core/schedule';
 import type { AccountType, BankId, IncomeType, TxKind } from '../data/model';
+import type { OwnIcon } from '../ui/icons';
 
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-CA')} ${n === 1 ? one : many}`;
 
@@ -449,6 +450,10 @@ export const en = {
     add: 'Add a category',
     name: 'Name',
     icon: 'Icon',
+    icons: {
+      star: 'Star', paw: 'Paw', baby: 'Baby', shirt: 'T-shirt', tools: 'Hammer', music: 'Music', book: 'Book', school: 'School',
+      gym: 'Dumbbell', coffee: 'Coffee', hair: 'Scissors', plant: 'Leaf', work: 'Briefcase', laptop: 'Laptop', bus: 'Bus', bed: 'Bed',
+    } satisfies Record<OwnIcon, string>,
     remove: 'Delete this category',
     removeText: 'What’s in it moves to Other.',
     removed: 'Category deleted',

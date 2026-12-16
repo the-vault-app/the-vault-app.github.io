@@ -201,7 +201,7 @@ test('your own categories', async ({ page }) => {
   await settings(t.settings.categories);
   await button(t.category.add).click();
   await page.getByLabel(t.category.name).fill('Pets');
-  await page.getByRole('radio', { name: 'paw' }).click();
+  await page.getByRole('radio', { name: t.category.icons.paw }).click();
   await button(t.go.save).click();
   await expect(page.locator('dialog .row')).toContainText('Pets');
   await close();

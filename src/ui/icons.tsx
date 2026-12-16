@@ -13,7 +13,8 @@ const ICONS: Record<string, LucideIcon> = {
   laptop: Laptop, bus: Bus, bed: BedDouble,
 };
 
-export const OWN_ICONS = ['star', 'paw', 'baby', 'shirt', 'tools', 'music', 'book', 'school', 'gym', 'coffee', 'hair', 'plant', 'work', 'laptop', 'bus', 'bed'];
+export const OWN_ICONS = ['star', 'paw', 'baby', 'shirt', 'tools', 'music', 'book', 'school', 'gym', 'coffee', 'hair', 'plant', 'work', 'laptop', 'bus', 'bed'] as const;
+export type OwnIcon = (typeof OWN_ICONS)[number];
 
 export const iconOf = (data: VaultData, categoryId: Id): LucideIcon =>
   ICONS[CATEGORIES.find(({ id }) => id === categoryId)?.icon ?? data.category.get(categoryId)?.icon ?? 'dots'] ?? Ellipsis;

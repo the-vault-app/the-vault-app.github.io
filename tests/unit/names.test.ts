@@ -4,6 +4,7 @@ import { put } from '../../src/data/model';
 import { en } from '../../src/i18n/en';
 import { fr } from '../../src/i18n/fr';
 import { account, FRIDAY, makeRepeat, makeTx, world } from '../fixtures/world';
+import { OWN_ICONS } from '../../src/ui/icons';
 
 const data = world(
   account(),
@@ -51,4 +52,8 @@ describe('names on screen', () => {
     expect(repeatName(makeRepeat({ name: '', merchant: 'card-payment', debtId: 'card' }), data, fr)).toBe('Paiement de carte Scotia');
     expect(repeatName(makeRepeat({ name: '', merchant: 'interac-out' }), data, en)).toBe('Interac sent');
   });
+});
+
+test('every icon you can pick has its own name, in both languages', () => {
+  for (const { category } of [en, fr]) expect(new Set(OWN_ICONS.map((icon) => category.icons[icon])).size).toBe(OWN_ICONS.length);
 });

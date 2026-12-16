@@ -456,6 +456,10 @@ export const fr: Words = {
     add: 'Ajouter une catégorie',
     name: 'Nom',
     icon: 'Icône',
+    icons: {
+      star: 'Étoile', paw: 'Patte', baby: 'Bébé', shirt: 'T-shirt', tools: 'Marteau', music: 'Musique', book: 'Livre', school: 'École',
+      gym: 'Haltère', coffee: 'Café', hair: 'Ciseaux', plant: 'Feuille', work: 'Mallette', laptop: 'Ordinateur portable', bus: 'Autobus', bed: 'Lit',
+    },
     remove: 'Supprimer cette catégorie',
     removeText: 'Son contenu passe dans Autre.',
     removed: 'Catégorie supprimée',
