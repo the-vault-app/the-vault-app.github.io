@@ -1,0 +1,166 @@
+import type { Page } from '@playwright/test';
+import { expect, hands, openSample, test } from './app';
+
+interface Words {
+  text: string;
+  color: [number, number, number, number];
+  needed: number;
+  box: [x: number, y: number, w: number, h: number];
+}
+
+/** Every piece of text that can be seen right now, with its colour and how strong its contrast must be. */
+const wordsOn = (page: Page) =>
+  page.evaluate((): Words[] => {
+    const found: Words[] = [];
+    const root = document.querySelector('dialog[open]:last-of-type') ?? document.body;
+    // Lists slide under the floating bar and its shadow. What's under there isn't being read.
+    const floating = [...document.querySelectorAll('.tabs, .plus, .toast')].map((element) => ({ element, box: element.getBoundingClientRect() }));
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.textContent!.trim();
+      const element = node.parentElement!;
+      if (!text || element.closest('.sr, [aria-hidden=true], :disabled, option, script, style')) continue;
+      const style = getComputedStyle(element);
+      if (style.visibility === 'hidden') continue;
+      const parts = /rgba?\(([^)]+)\)/.exec(style.color)?.[1]?.split(/[ ,/]+/).map(Number) ?? (/color\(srgb ([^)]+)\)/.exec(style.color)?.[1]?.split(/[ /]+/).map((part, i) => (i < 3 ? Number(part) * 255 : Number(part))) ?? [255, 0, 255]);
+      let opacity = parts[3] ?? 1;
+      for (let up: Element | null = element; up; up = up.parentElement) opacity *= Number(getComputedStyle(up).opacity);
+      const size = parseFloat(style.fontSize);
+      const large = size >= 24 || (size >= 18.66 && Number(style.fontWeight) >= 700);
+      let [left, top, right, bottom] = [0, 0, innerWidth, innerHeight];
+      for (let up: Element | null = element; up; up = up.parentElement) {
+        if (getComputedStyle(up).overflow === 'visible') continue;
+        const clip = up.getBoundingClientRect();
+        [left, top, right, bottom] = [Math.max(left, clip.left), Math.max(top, clip.top), Math.min(right, clip.right), Math.min(bottom, clip.bottom)];
+      }
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        if (rect.width < 2 || rect.height < 2 || rect.left < left || rect.right > right || rect.top < top || rect.bottom > bottom) continue;
+        if (root === document.body && floating.some(({ element: bar, box }) => !bar.contains(element) && rect.bottom > box.top - 44 && rect.top < box.bottom + 60)) continue;
+        found.push({ text: text.slice(0, 40), color: [parts[0]!, parts[1]!, parts[2]!, opacity], needed: large ? 3 : 4.5, box: [rect.left, rect.top, rect.width, rect.height] });
+      }
+    }
+    return found;
+  });
+
+/** Compares each word with the real pixels behind it, gradients and glass included. */
+async function hardToRead(page: Page, lab: Page): Promise<string[]> {
+  const words = await wordsOn(page);
+  expect(words.length).toBeGreaterThan(3);
+  await page.evaluate(() => {
+    const hide = new CSSStyleSheet();
+    hide.replaceSync('* { color: transparent !important; caret-color: transparent !important; transition: none !important } svg, input::placeholder { opacity: 0 !important }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, hide];
+  });
+  const picture = (await page.screenshot({ animations: 'disabled' })).toString('base64');
+  await page.evaluate(() => void (document.adoptedStyleSheets = document.adoptedStyleSheets.slice(0, -1)));
+  return lab.evaluate(
+    async ([base64, list]) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const pen = canvas.getContext('2d', { willReadFrequently: true })!;
+      pen.drawImage(image, 0, 0);
+      const light = (rgb: number[]) => {
+        const [r, g, b] = rgb.map((value) => (value / 255 <= 0.04045 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      const weak: string[] = [];
+      for (const { text, color, needed, box } of list) {
+        const [x, y, w, h] = box.map(Math.round) as [number, number, number, number];
+        const pixels = pen.getImageData(x, y, Math.max(1, w), Math.max(1, h)).data;
+        let worst = 21;
+        for (let i = 0; i < pixels.length; i += 4 * 7) {
+          const behind = [pixels[i]!, pixels[i + 1]!, pixels[i + 2]!];
+          const shown = behind.map((value, channel) => value + (color[channel]! - value) * color[3]);
+          const [a, b] = [light(shown), light(behind)];
+          worst = Math.min(worst, (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05));
+        }
+        if (worst < needed) weak.push(`${worst.toFixed(2)} of ${needed}: ${text}`);
+      }
+      return [...new Set(weak)];
+    },
+    [picture, words] as const,
+  );
+}
+
+/** Buttons and fields a thumb could miss. */
+const tooSmall = (page: Page) =>
+  page.evaluate(() => {
+    const root = document.querySelector('dialog[open]:last-of-type') ?? document.body;
+    return [...root.querySelectorAll<HTMLElement>('button, select, input, [role=switch], [role=radio]')].flatMap((element) => {
+      const { width, height } = element.getBoundingClientRect();
+      if (!width || !height || element.closest('[hidden]')) return [];
+      // A field's whole row answers to a tap.
+      const row = element.closest('label')?.getBoundingClientRect();
+      const after = getComputedStyle(element, '::after');
+      const grown = after.content !== 'none' && after.position === 'absolute' ? { width: parseFloat(after.width), height: parseFloat(after.height) } : { width: 0, height: 0 };
+      const wide = Math.max(width, row?.width ?? 0, grown.width);
+      const high = Math.max(height, row?.height ?? 0, grown.height);
+      return wide < 43.5 || high < 43.5 ? [`${Math.round(wide)}x${Math.round(high)} ${element.getAttribute('aria-label') ?? element.textContent?.trim().slice(0, 30)}`] : [];
+    });
+  });
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`every screen is easy to read and to tap, ${theme}`, async ({ page, context }) => {
+    const t = await openSample(page, { theme });
+    const { tab, plus, close, settings, sheet } = hands(page, t);
+    // Colours that are still fading in can't be measured.
+    await page.evaluate(() => {
+      const still = new CSSStyleSheet();
+      still.replaceSync('*, *::before, *::after, *::backdrop { transition: none !important }');
+      document.adoptedStyleSheets = [still];
+    });
+    const lab = await context.newPage();
+    // A page behind another one doesn't move: its sheets would never slide in.
+    await page.bringToFront();
+    const weak: Record<string, string[]> = {};
+    const small: Record<string, string[]> = {};
+    const look = async (name: string) => {
+      await page.waitForTimeout(700);
+      const body = sheet().locator('.sheet-body');
+      const inSheet = (await page.locator('dialog[open]').count()) > 0;
+      for (let step = 0; step < 6; step++) {
+        const found = await hardToRead(page, lab);
+        if (found.length) {
+          weak[`${name} ${step}`] = found;
+          await page.screenshot({ path: test.info().outputPath(`${name} ${step}.png`) });
+        }
+        const more = inSheet
+          ? await body.evaluate((el) => { const before = el.scrollTop; el.scrollTop += el.clientHeight * 0.8; return el.scrollTop > before + 1; })
+          : await page.evaluate(() => { const before = scrollY; scrollTo({ top: before + innerHeight * 0.75, behavior: 'instant' }); return scrollY > before + 1; });
+        if (!more) break;
+      }
+      const missed = await tooSmall(page);
+      if (missed.length) small[name] = [...new Set(missed)];
+    };
+    await look('home');
+    for (const name of ['activity', 'budgets', 'repeats'] as const) {
+      await tab(name);
+      await look(name);
+    }
+    await settings();
+    await look('settings');
+    await tab('home');
+    await plus();
+    await look('quick add');
+    await close();
+    await page.locator('.hero').click();
+    await page.locator('button.step').click();
+    await look('why');
+    await close();
+    for (const row of [t.settings.plan, t.settings.checkBalances, 'Scotia credit card', t.settings.addLoan, t.settings.makeBackup, t.settings.history]) {
+      await settings(row);
+      await look(row);
+      await close();
+    }
+    await tab('activity');
+    await page.locator('main .row').filter({ hasText: 'Épicerie Zed' }).first().click();
+    await look('purchase');
+    await close();
+    await settings(t.settings.lockNow);
+    await look('lock');
+    expect.soft(weak).toEqual({});
+    expect.soft(small).toEqual({});
+  });
+}

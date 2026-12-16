@@ -1,0 +1,25 @@
+# Stays on this PC, never goes online
+/private/
+/docs/
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
+*.pdf
+*.xls
+*.xlsx
+*.csv
+*.ofx
+*.qfx
+vault-backup*
+.env*
+
+# Build output and tools
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db

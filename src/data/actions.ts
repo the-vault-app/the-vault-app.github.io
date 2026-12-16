@@ -1,0 +1,498 @@
+import { isAfterBalance, shrinkGap } from '../core/balances';
+import { addDays, type ISODate, isMonthEnd, maxDate, weekStartOf } from '../core/dates';
+import { isOperation } from '../core/merchants';
+import { type Cents, sum } from '../core/money';
+import type { RepeatSuggestion } from '../core/repeats';
+import { type Cadence, CADENCES } from '../core/schedule';
+import { freshSettings } from '../core/settings';
+import { summarize } from '../core/summary';
+import {
+  type Account,
+  type AccountType,
+  type BankId,
+  type Budget,
+  type Category,
+  chain,
+  type Change,
+  drop,
+  type Id,
+  type IncomeType,
+  newId,
+  put,
+  type Recurring,
+  type Settings,
+  type Transaction,
+  type VaultData,
+} from './model';
+
+/** Every button in the app ends up here: data in, list of changes out. Nothing is saved until the vault commits them. */
+
+export interface Moment {
+  today: ISODate;
+  now: number;
+}
+
+const settingsOf = (data: VaultData, today: ISODate): Settings => data.settings.get('settings') ?? freshSettings(today);
+
+// --- Accounts ----------------------------------------------------------------
+
+export interface AccountDraft {
+  bank: BankId;
+  type: AccountType;
+  /** Debts are negative. */
+  cents: Cents;
+  name?: string | undefined;
+  apr?: number | undefined;
+}
+
+const spendableTypes: readonly AccountType[] = ['chequing', 'savings', 'cash'];
+
+function newAccount(data: VaultData, { bank, type, cents, name = '', apr }: AccountDraft, { today, now }: Moment, order = data.account.size): Account {
+  return {
+    id: newId(),
+    name,
+    bank,
+    type,
+    spendable: spendableTypes.includes(type),
+    balance: cents,
+    balanceDate: today,
+    balanceAt: now,
+    balanceFrom: 'you',
+    ...(type === 'card' && { carried: Math.max(0, -cents) }),
+    ...(apr !== undefined && { apr }),
+    order,
+    createdAt: now,
+  };
+}
+
+const snapshotOf = ({ id }: Account, date: ISODate, cents: Cents): Change => put('snapshot', { id: `${id}:${date}`, accountId: id, date, cents, from: 'you' });
+
+export function addAccount(data: VaultData, draft: AccountDraft, moment: Moment, order?: number): Change[] {
+  const account = newAccount(data, draft, moment, order);
+  return [put('account', account), snapshotOf(account, moment.today, draft.cents)];
+}
+
+export const editAccount = (data: VaultData, id: Id, patch: Partial<Pick<Account, 'name' | 'spendable' | 'apr' | 'creditLimit' | 'bank'>>): Change[] => {
+  const account = data.account.get(id);
+  return account ? [put('account', { ...account, ...patch })] : [];
+};
+
+export function deleteAccount(data: VaultData, id: Id): Change[] {
+  const changes: Change[] = [drop('account', id)];
+  for (const tx of data.transaction.values()) if (tx.accountId === id) changes.push(drop('transaction', tx.id));
+  for (const batch of data.import.values()) if (batch.accountId === id) changes.push(drop('import', batch.id));
+  for (const snapshot of data.snapshot.values()) if (snapshot.accountId === id) changes.push(drop('snapshot', snapshot.id));
+  for (const repeat of data.recurring.values()) {
+    if (repeat.debtId === id) changes.push(drop('recurring', repeat.id));
+    else if (repeat.accountId === id) changes.push(put('recurring', { ...repeat, accountId: undefined }));
+  }
+  const settings = data.settings.get('settings');
+  if (settings && (settings.quickAccountId === id || settings.pay?.accountId === id)) {
+    changes.push(
+      put('settings', {
+        ...settings,
+        quickAccountId: settings.quickAccountId === id ? undefined : settings.quickAccountId,
+        pay: settings.pay && { ...settings.pay, accountId: settings.pay.accountId === id ? undefined : settings.pay.accountId },
+      }),
+    );
+  }
+  return changes;
+}
+
+export interface TypedBalance {
+  accountId: Id;
+  cents: Cents;
+  /** Bills (`repeat|date`) that should be out by now but aren't yet. */
+  pending?: readonly string[];
+}
+
+/** Which bills are probably not out yet, judging by how much more money there is than expected. */
+export function guessPending(difference: Cents, bills: readonly { key: string; cents: Cents }[]): string[] {
+  let left = difference;
+  const keys: string[] = [];
+  for (const bill of [...bills].sort((a, b) => b.cents - a.cents)) {
+    if (Math.abs(left - bill.cents) >= Math.abs(left)) continue;
+    keys.push(bill.key);
+    left -= bill.cents;
+  }
+  return keys;
+}
+
+/** Less than a dollar off isn't worth a line in your history. */
+const WORTH_NOTING = 100;
+
+/**
+ * You typed what your accounts really hold. What can't be explained becomes "not tracked" money,
+ * except when it only moved from one of these accounts to another.
+ */
+export function setBalances(data: VaultData, entries: readonly TypedBalance[], { today, now }: Moment): Change[] {
+  const { accounts, settings, assumed } = summarize(data, today);
+  const weekStart = weekStartOf(today, settings.weekStartsOn);
+  const changes: Change[] = [];
+  const gaps: { account: Account; diff: Cents }[] = [];
+  for (const { accountId, cents, pending = [] } of entries) {
+    const view = accounts.find(({ account }) => account.id === accountId);
+    if (!view) continue;
+    const { account } = view;
+    changes.push(
+      snapshotOf(account, today, cents),
+      put('account', {
+        ...account,
+        balance: cents,
+        balanceDate: today,
+        balanceAt: now,
+        balanceFrom: 'you',
+        pending: pending.length ? pending : undefined,
+        ...(view.card && { carried: Math.max(0, Math.min(-cents, view.card.carried)) }),
+      }),
+    );
+    if (account.type === 'tfsa' || account.type === 'loan') continue;
+    const held = -sum(assumed.filter((tx) => pending.some((key) => tx.id === `${key}|${accountId}`)).map((tx) => tx.cents));
+    const diff = cents - view.balance - held;
+    if (Math.abs(diff) >= WORTH_NOTING) gaps.push({ account, diff });
+  }
+
+  const note = ({ account }: { account: Account }, cents: Cents, more: Pick<Transaction, 'kind' | 'merchant'> & Partial<Transaction>) =>
+    changes.push(
+      put('transaction', {
+        id: newId(),
+        accountId: account.id,
+        // Older than this week: it must not eat into this week's money.
+        date: account.balanceDate < weekStart ? addDays(weekStart, -1) : today,
+        since: account.balanceDate,
+        cents,
+        name: '',
+        categoryId: 'other',
+        categoryBy: 'auto',
+        source: 'adjustment',
+        createdAt: now,
+        ...more,
+      }),
+    );
+
+  // Money that left one account and reached another was moved, not spent.
+  const cardsFirst = gaps.filter(({ diff }) => diff > 0).sort((a, b) => Number(b.account.type === 'card') - Number(a.account.type === 'card'));
+  for (const into of cardsFirst) {
+    const how = into.account.type === 'card' ? (['card-payment', 'card-payment'] as const) : into.account.type === 'cash' ? (['cash-out', 'cash-out'] as const) : (['transfer-out', 'transfer-in'] as const);
+    for (const from of gaps) {
+      if (from.diff >= 0 || into.diff <= 0 || from.account.type === 'card') continue;
+      const cents = Math.min(-from.diff, into.diff);
+      note(from, -cents, { kind: 'transfer', merchant: how[0] });
+      note(into, cents, { kind: 'transfer', merchant: how[1] });
+      from.diff += cents;
+      into.diff -= cents;
+    }
+  }
+  const typedBank = entries.some(({ accountId }) => accounts.some(({ account }) => account.id === accountId && account.spendable));
+  for (const gap of gaps) {
+    if (Math.abs(gap.diff) < WORTH_NOTING) continue;
+    if (gap.diff < 0) note(gap, gap.diff, { kind: 'expense', merchant: 'adjustment' });
+    // Only the card was typed and you owe less: you paid it, so the money left your bank account.
+    else if (gap.account.type === 'card' && !typedBank) note(gap, gap.diff, { kind: 'transfer', merchant: 'card-payment', date: today });
+    else note(gap, gap.diff, { kind: 'income', incomeType: 'other', merchant: 'adjustment' });
+  }
+  if (entries.length) changes.push(put('settings', { ...settings, checkedWeek: weekStart }));
+  return changes;
+}
+
+// --- Transactions ------------------------------------------------------------
+
+export interface QuickEntry {
+  /** Always positive. */
+  cents: Cents;
+  accountId: Id;
+  date: ISODate;
+  categoryId?: Id;
+  /** Set for money coming in. */
+  incomeType?: IncomeType;
+  note?: string | undefined;
+}
+
+export function quickAdd(data: VaultData, { cents, accountId, date, categoryId = 'other', incomeType, note }: QuickEntry, now: number): Change[] {
+  const account = data.account.get(accountId);
+  if (!account || cents <= 0) return [];
+  const tx: Transaction = {
+    id: newId(),
+    accountId,
+    date,
+    cents: incomeType ? cents : -cents,
+    kind: incomeType ? 'income' : 'expense',
+    ...(incomeType && { incomeType }),
+    name: '',
+    merchant: 'quick',
+    categoryId,
+    categoryBy: 'you',
+    ...(note && { note }),
+    source: 'quick',
+    createdAt: now,
+  };
+  const changes: Change[] = [put('transaction', tx)];
+  if (!isAfterBalance(account, tx)) {
+    // The balance you typed already felt this one: it explains part of the "not tracked" money.
+    const gap = [...data.transaction.values()].find((other) => other.source === 'adjustment' && other.accountId === accountId && other.kind === tx.kind && (other.since ?? other.date) <= date && date <= other.date);
+    if (gap) {
+      const left = shrinkGap(gap, tx.cents);
+      changes.push(left ? put('transaction', left) : drop('transaction', gap.id));
+    }
+  }
+  const settings = settingsOf(data, date);
+  if (settings.quickAccountId !== accountId) changes.push(put('settings', { ...settings, quickAccountId: accountId }));
+  return changes;
+}
+
+/** Cash, with or without a wallet in the app. The first cash purchase makes one, empty: it was money the app didn't know about. */
+export function quickCash(data: VaultData, entry: Omit<QuickEntry, 'accountId'>, { now }: Moment): Change[] {
+  const wallet = [...data.account.values()].find(({ type, closed }) => type === 'cash' && !closed);
+  if (wallet) return quickAdd(data, { ...entry, accountId: wallet.id }, now);
+  return chain(
+    data,
+    (d) => addAccount(d, { bank: 'other', type: 'cash', cents: 0 }, { today: entry.date, now: now - 1 }),
+    (d) => quickCash(d, entry, { today: entry.date, now }),
+  );
+}
+
+export type TransactionPatch = Partial<Pick<Transaction, 'categoryId' | 'kind' | 'incomeType' | 'note' | 'date' | 'cents' | 'accountId' | 'recurringId'>>;
+
+function patched(tx: Transaction, patch: TransactionPatch, by: Transaction['categoryBy']): Transaction {
+  const next: Transaction = { ...tx, ...patch };
+  if (patch.categoryId !== undefined || patch.kind !== undefined || patch.incomeType !== undefined) {
+    next.categoryBy = by;
+    next.unsure = undefined;
+  }
+  next.incomeType = next.kind === 'income' ? (next.incomeType ?? 'other') : undefined;
+  return next;
+}
+
+export function editTransaction(data: VaultData, id: Id, patch: TransactionPatch): Change[] {
+  const tx = data.transaction.get(id);
+  return tx ? [put('transaction', patched(tx, patch, 'you'))] : [];
+}
+
+/** Remembers the choice for this merchant and fixes the past ones, except those you set one by one. */
+export function alwaysFor(data: VaultData, id: Id, patch: Pick<TransactionPatch, 'categoryId' | 'kind' | 'incomeType'>, now: number): Change[] {
+  const tx = data.transaction.get(id);
+  if (!tx || isOperation(tx.merchant)) return editTransaction(data, id, patch);
+  // Only spending has a category, refunds included. What kind of money it is depends on the way it went.
+  const into = !!patch.kind && tx.cents > 0;
+  const alike = (other: Transaction) => (patch.kind ? other.cents > 0 === into : other.kind === 'expense');
+  const old = [...data.rule.values()].find((rule) => rule.merchant === tx.merchant && !!rule.into === into);
+  return [
+    put('rule', { id: newId(), createdAt: now, ...old, merchant: tx.merchant, ...(into && { into }), ...patch }),
+    ...[...data.transaction.values()]
+      .filter((other) => other.id === id || (other.merchant === tx.merchant && other.categoryBy !== 'you' && alike(other)))
+      .map((other) => put('transaction', patched(other, patch, 'rule'))),
+  ];
+}
+
+/** Bank lines stay: they can be undone with their import. Only what you typed can be deleted. */
+export function deleteTransaction(data: VaultData, id: Id): Change[] {
+  const tx = data.transaction.get(id);
+  return tx && tx.source !== 'statement' ? [drop('transaction', id)] : [];
+}
+
+export function gotPaid(data: VaultData, { date, cents, inBalance }: { date: ISODate; cents: Cents; inBalance: boolean }, now: number): Change[] {
+  const settings = data.settings.get('settings');
+  const account = (settings?.pay?.accountId && data.account.get(settings.pay.accountId)) || [...data.account.values()].find(({ spendable, type, closed }) => spendable && !closed && type !== 'cash');
+  if (!account) return [];
+  return [
+    put('transaction', {
+      id: newId(),
+      accountId: account.id,
+      // Not in the typed balance yet: it has to count on top of it.
+      date: inBalance ? date : maxDate(date, account.balanceDate),
+      cents,
+      kind: 'income',
+      incomeType: 'pay',
+      name: '',
+      merchant: 'quick',
+      categoryId: 'other',
+      categoryBy: 'you',
+      source: 'pay',
+      createdAt: inBalance ? account.balanceAt - 1 : now,
+    }),
+  ];
+}
+
+// --- Repeats and loans ---------------------------------------------------------
+
+export interface RepeatDraft {
+  name: string;
+  cents: Cents;
+  cadence: Cadence;
+  /** The next payment. */
+  anchor: ISODate;
+  categoryId: Id;
+  accountId?: Id | undefined;
+  debtId?: Id | undefined;
+  /** Known when it's made from a real payment. */
+  merchant?: string | undefined;
+}
+
+/** A date on the last day of a month means "the last day of every month". */
+const monthDay = (cadence: Cadence, anchor: ISODate): { day?: number } => (CADENCES[cadence].months && isMonthEnd(anchor) ? { day: 31 } : {});
+
+const fromSuggestion = (found: RepeatSuggestion, status: Recurring['status'], { today, now }: Moment): Recurring => ({
+  id: newId(),
+  status,
+  name: found.name,
+  merchant: found.merchant,
+  accountId: found.accountId,
+  categoryId: found.categoryId,
+  cadence: found.cadence,
+  anchor: found.anchor,
+  day: found.day,
+  cents: found.cents,
+  min: found.min,
+  max: found.max,
+  from: 'found',
+  setOn: today,
+  createdAt: now,
+});
+
+export function confirmRepeat(found: RepeatSuggestion, patch: Partial<RepeatDraft>, moment: Moment): Change[] {
+  const repeat = { ...fromSuggestion(found, 'confirmed', moment), ...patch };
+  if (patch.anchor || patch.cadence) repeat.day = monthDay(repeat.cadence, repeat.anchor).day;
+  return [put('recurring', { ...repeat, min: Math.min(found.min, repeat.cents), max: Math.max(found.max, repeat.cents) })];
+}
+
+export const dismissRepeat = (found: RepeatSuggestion, moment: Moment): Change[] => [put('recurring', fromSuggestion(found, 'dismissed', moment))];
+
+export const addRepeat = (draft: RepeatDraft, { today, now }: Moment): Change[] => [
+  put('recurring', { id: newId(), status: 'confirmed', ...draft, ...monthDay(draft.cadence, draft.anchor), min: draft.cents, max: draft.cents, from: 'you', setOn: today, createdAt: now }),
+];
+
+export function editRepeat(data: VaultData, id: Id, patch: Partial<RepeatDraft>, { today }: Moment): Change[] {
+  const old = data.recurring.get(id);
+  if (!old) return [];
+  const next: Recurring = { ...old, ...patch };
+  if (patch.anchor || patch.cadence) next.day = monthDay(next.cadence, next.anchor).day;
+  if (patch.cents !== undefined && patch.cents !== old.cents) {
+    next.setOn = today;
+    next.min = Math.min(old.min, patch.cents);
+    next.max = Math.max(old.max, patch.cents);
+    // You know better than the next statement.
+    if (old.from === 'statement') next.from = 'you';
+  }
+  return [put('recurring', next)];
+}
+
+/** Sets aside the monthly payment of a card. The debt itself stays out of the weekly number. */
+export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payFrom }: { cents: Cents; next: ISODate; payFrom?: Id | undefined }, { today, now }: Moment): Change[] {
+  const card = data.account.get(cardId);
+  if (!card || cents <= 0) return [];
+  const old = [...data.recurring.values()].find(({ debtId }) => debtId === cardId);
+  const payers = [...data.account.values()].filter(({ spendable, closed, type }) => spendable && !closed && type !== 'cash');
+  return [
+    put('recurring', {
+      id: newId(),
+      name: '',
+      createdAt: now,
+      ...old,
+      accountId: payFrom ?? old?.accountId ?? (payers.find(({ bank }) => bank === card.bank) ?? payers[0])?.id,
+      status: 'confirmed',
+      merchant: 'card-payment',
+      debtId: cardId,
+      categoryId: 'debt',
+      cadence: 'monthly',
+      anchor: next,
+      day: monthDay('monthly', next).day,
+      cents,
+      min: cents,
+      max: cents,
+      from: 'you',
+      setOn: today,
+    }),
+  ];
+}
+
+/** One the app found is kept as dismissed, so it isn't suggested again. */
+export function stopRepeat(data: VaultData, id: Id): Change[] {
+  const old = data.recurring.get(id);
+  if (!old) return [];
+  return [old.from === 'you' && !old.merchant ? drop('recurring', id) : put('recurring', { ...old, status: 'dismissed' })];
+}
+
+export interface LoanDraft {
+  name: string;
+  bank: BankId;
+  owed: Cents;
+  apr?: number | undefined;
+  payment: Cents;
+  cadence: Cadence;
+  next: ISODate;
+  payFrom?: Id | undefined;
+}
+
+export function addLoan(data: VaultData, { name, bank, owed, apr, payment, cadence, next, payFrom }: LoanDraft, moment: Moment): Change[] {
+  const account = newAccount(data, { bank, type: 'loan', cents: -owed, name, apr }, moment);
+  return [
+    put('account', account),
+    snapshotOf(account, moment.today, -owed),
+    ...(payment > 0 ? addRepeat({ name, cents: payment, cadence, anchor: next, categoryId: 'debt', accountId: payFrom, debtId: account.id }, moment) : []),
+  ];
+}
+
+/** A line of the first setup. Cards can come with the monthly payment you plan. */
+export interface StartRow extends AccountDraft {
+  payment?: Cents | undefined;
+  next?: ISODate | undefined;
+}
+
+/** The balances you type the first time. */
+export function startWith(data: VaultData, rows: readonly StartRow[], moment: Moment): Change[] {
+  const planned: { cardId: Id; cents: Cents; next: ISODate }[] = [];
+  const accounts = chain(
+    data,
+    ...rows.map(({ payment, next, ...draft }) => (d: VaultData) => {
+      const changes = addAccount(d, draft, moment);
+      if (draft.type === 'card' && draft.cents < 0 && payment && next) planned.push({ cardId: changes[0]!.id, cents: payment, next });
+      return changes;
+    }),
+  );
+  return chain(
+    data,
+    () => accounts,
+    ...planned.map(({ cardId, ...plan }) => (d: VaultData) => planCardPayment(d, cardId, plan, moment)),
+    (d) => changeSettings(d, { checkedWeek: weekStartOf(moment.today, settingsOf(d, moment.today).weekStartsOn) }, moment.today),
+  );
+}
+
+// --- Categories ------------------------------------------------------------------
+
+/** Your own come after the built-in ones. */
+const OWN_ORDER = 100;
+
+export const addCategory = (data: VaultData, { name, icon }: Pick<Category, 'icon'> & { name: string }, id: Id = newId()): Change[] => [put('category', { id, name, icon, order: OWN_ORDER + data.category.size })];
+
+export function editCategory(data: VaultData, id: Id, patch: { name?: string; icon?: string }): Change[] {
+  const old = data.category.get(id);
+  return old ? [put('category', { ...old, ...patch })] : [];
+}
+
+/** Everything that used it goes to "Other". */
+export function deleteCategory(data: VaultData, id: Id): Change[] {
+  const changes: Change[] = [drop('category', id)];
+  for (const budget of data.budget.values()) if (budget.categoryId === id) changes.push(drop('budget', budget.id));
+  for (const tx of data.transaction.values()) if (tx.categoryId === id) changes.push(put('transaction', { ...tx, categoryId: 'other' }));
+  for (const repeat of data.recurring.values()) if (repeat.categoryId === id) changes.push(put('recurring', { ...repeat, categoryId: 'other' }));
+  for (const rule of data.rule.values()) {
+    if (rule.categoryId === id) changes.push(rule.kind || rule.incomeType ? put('rule', { ...rule, categoryId: undefined }) : drop('rule', rule.id));
+  }
+  return changes;
+}
+
+// --- Budgets and plan ------------------------------------------------------------
+
+export function setBudget(data: VaultData, categoryId: Id, cents: Cents, period: Budget['period'], now: number): Change[] {
+  const old = [...data.budget.values()].find((budget) => budget.categoryId === categoryId);
+  if (cents <= 0) return old ? [drop('budget', old.id)] : [];
+  return [put('budget', { id: old?.id ?? newId(), categoryId, cents, period, createdAt: old?.createdAt ?? now })];
+}
+
+export function changeSettings(data: VaultData, patch: Partial<Omit<Settings, 'id'>>, today: ISODate): Change[] {
+  const old = settingsOf(data, today);
+  return [put('settings', { ...old, ...patch, ...(patch.mode && patch.mode !== old.mode && { modeSince: today }) })];
+}
+
+export const snooze = (data: VaultData, key: string, until: ISODate, today: ISODate): Change[] =>
+  changeSettings(data, { snoozed: { ...settingsOf(data, today).snoozed, [key]: until } }, today);

@@ -1,0 +1,94 @@
+import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import type { ISODate } from '../core/dates';
+import type { RepeatSuggestion } from '../core/repeats';
+import { summarize, type Summary } from '../core/summary';
+import type { RepeatDraft } from '../data/actions';
+import { type Change, type Id, inverse, type VaultData } from '../data/model';
+import { useLang } from './lang';
+import { toast } from './toast';
+import { useToday } from './today';
+import { vault } from './vault';
+
+/** Everything that opens on top of a screen. */
+export type SheetRequest =
+  | { sheet: 'quick' }
+  | { sheet: 'import'; files: File[] }
+  | { sheet: 'history' }
+  | { sheet: 'balances' }
+  | { sheet: 'start' }
+  | { sheet: 'why' }
+  | { sheet: 'lasts' }
+  | { sheet: 'plan'; mode?: 'savings' | 'pay' }
+  | { sheet: 'tx'; id: Id }
+  | { sheet: 'budget'; categoryId?: Id }
+  | { sheet: 'repeat'; id?: Id; found?: RepeatSuggestion; draft?: Partial<RepeatDraft> }
+  | { sheet: 'card'; id: Id }
+  | { sheet: 'account'; id?: Id }
+  | { sheet: 'loan' }
+  | { sheet: 'categories' }
+  | { sheet: 'pin' }
+  | { sheet: 'fingerprint' }
+  | { sheet: 'backup' }
+  | { sheet: 'restore' }
+  | { sheet: 'erase' };
+
+export type OpenSheet = SheetRequest & { key: number };
+
+interface AppValue {
+  data: VaultData;
+  summary: Summary;
+  today: ISODate;
+  sheets: readonly OpenSheet[];
+  open: (request: SheetRequest) => void;
+  close: (key: number) => void;
+  /** Saves, then says so with a way back. False when it couldn't be saved. */
+  act: (work: (data: VaultData) => readonly Change[], said?: string) => Promise<boolean>;
+  /** The moment, for actions that need it. */
+  now: () => { today: ISODate; now: number };
+}
+
+const Context = createContext<AppValue | null>(null);
+
+export function useApp(): AppValue {
+  const value = useContext(Context);
+  if (!value) throw new Error('useApp outside the app');
+  return value;
+}
+
+export function AppProvider({ data, children }: { data: VaultData; children: ReactNode }) {
+  const { t } = useLang();
+  const today = useToday();
+  const summary = useMemo(() => summarize(data, today), [data, today]);
+  const [sheets, setSheets] = useState<readonly OpenSheet[]>([]);
+  const keys = useRef(0);
+
+  const open = useCallback((request: SheetRequest) => setSheets((list) => [...list, { ...request, key: ++keys.current }]), []);
+  const close = useCallback((key: number) => setSheets((list) => list.filter((sheet) => sheet.key !== key)), []);
+
+  const act = useCallback<AppValue['act']>(
+    async (work, said) => {
+      let before: VaultData | undefined;
+      let changes: readonly Change[] = [];
+      try {
+        await vault.update((current) => {
+          before = current;
+          changes = work(current);
+          return changes;
+        });
+      } catch {
+        toast(t.go.saveFailed);
+        return false;
+      }
+      if (said) {
+        const back = before && changes.length ? inverse(before, changes) : null;
+        toast(said, back ? { label: t.go.undo, run: () => void vault.commit(back).then(() => toast(t.go.undone), () => toast(t.go.saveFailed)) } : undefined);
+      }
+      return true;
+    },
+    [t],
+  );
+  const now = useCallback(() => ({ today, now: Date.now() }), [today]);
+
+  const value = useMemo(() => ({ data, summary, today, sheets, open, close, act, now }), [data, summary, today, sheets, open, close, act, now]);
+  return <Context value={value}>{children}</Context>;
+}

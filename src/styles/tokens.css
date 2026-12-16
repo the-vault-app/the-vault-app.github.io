@@ -1,0 +1,74 @@
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2') format('woff2-variations');
+}
+
+:root {
+  --spring: linear(0, 0.018, 0.066, 0.133, 0.213, 0.298, 0.385, 0.47, 0.55, 0.625, 0.692, 0.752, 0.804, 0.849, 0.887, 0.919, 0.945, 0.966, 0.982, 0.995, 1.004, 1.011, 1.016, 1.018, 1.02, 1.02, 1.019, 1.018, 1.017, 1.015, 1.014, 1.012, 1.01, 1.009, 1.007, 1.006, 1.005, 1.004, 1.003, 1.002, 1);
+  --bounce: linear(0, 0.028, 0.101, 0.203, 0.321, 0.443, 0.563, 0.674, 0.773, 0.858, 0.928, 0.983, 1.024, 1.053, 1.071, 1.081, 1.084, 1.081, 1.075, 1.066, 1.056, 1.046, 1.036, 1.027, 1.019, 1.012, 1.006, 1.001, 0.998, 0.996, 0.994, 0.993, 0.993, 0.993, 0.994, 0.994, 0.995, 0.996, 0.997, 0.998, 1);
+  --top: env(safe-area-inset-top, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px);
+  --side: 16px;
+}
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --base: #0d0720;
+  --ink: #f7f3ff;
+  --mute: rgb(233 226 252 / 0.76);
+  --tile: rgb(255 255 255 / 0.075);
+  --tile-strong: rgb(255 255 255 / 0.12);
+  --line: rgb(255 255 255 / 0.15);
+  --hair: rgb(255 255 255 / 0.09);
+  --hi: rgb(255 255 255 / 0.16);
+  --track: rgb(255 255 255 / 0.11);
+  --sheet: rgb(33 20 66 / 0.82);
+  --dim: rgb(6 2 18 / 0.58);
+  --gold: #f0cd7a;
+  --gold-text: #f0cd7a;
+  --gold-from: #d9a846;
+  --gold-to: #f3d88f;
+  --amber: #f7a53c;
+  --amber-text: #fbb964;
+  --red: #ff6262;
+  --red-text: #ff9c9c;
+  --shadow: 0 14px 40px rgb(4 1 16 / 0.42);
+  --sky:
+    radial-gradient(circle 215px at 79% 40px, rgb(143 106 44 / 0.36), rgb(143 106 44 / 0.25) 38%, rgb(143 106 44 / 0.09) 72%, transparent),
+    radial-gradient(circle 345px at 18% 100px, rgb(58 33 114 / 0.88), rgb(58 33 114 / 0.66) 42%, rgb(58 33 114 / 0.22) 74%, transparent),
+    radial-gradient(circle 310px at 92% 47%, rgb(79 38 89 / 0.82), rgb(79 38 89 / 0.6) 42%, rgb(79 38 89 / 0.2) 74%, transparent),
+    radial-gradient(circle 345px at 26% 85%, rgb(34 27 87 / 0.92), rgb(34 27 87 / 0.7) 42%, rgb(34 27 87 / 0.24) 74%, transparent);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --base: #ebe5f8;
+  --ink: #1d1236;
+  --mute: rgb(46 31 84 / 0.8);
+  --tile: rgb(255 255 255 / 0.52);
+  --tile-strong: rgb(255 255 255 / 0.78);
+  --line: rgb(255 255 255 / 0.85);
+  --hair: rgb(60 38 110 / 0.1);
+  --hi: rgb(255 255 255 / 0.95);
+  --track: rgb(60 38 110 / 0.11);
+  --sheet: rgb(243 238 252 / 0.9);
+  --dim: rgb(42 26 84 / 0.34);
+  --gold: #a3700c;
+  --gold-text: #6f4a02;
+  --gold-from: #c98f25;
+  --gold-to: #e6b95a;
+  --amber: #e08a12;
+  --amber-text: #8a4f00;
+  --red: #dc3b3b;
+  --red-text: #b3201f;
+  --shadow: 0 14px 36px rgb(70 45 130 / 0.14);
+  --sky:
+    radial-gradient(circle 235px at 78% 50px, rgb(247 220 160), rgb(247 220 160 / 0.72) 40%, rgb(247 220 160 / 0.24) 74%, transparent),
+    radial-gradient(circle 345px at 18% 100px, rgb(201 182 247), rgb(201 182 247 / 0.74) 42%, rgb(201 182 247 / 0.25) 74%, transparent),
+    radial-gradient(circle 310px at 92% 47%, rgb(243 201 221), rgb(243 201 221 / 0.74) 42%, rgb(243 201 221 / 0.25) 74%, transparent),
+    radial-gradient(circle 345px at 26% 85%, rgb(188 194 250), rgb(188 194 250 / 0.76) 42%, rgb(188 194 250 / 0.26) 74%, transparent);
+}

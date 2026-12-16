@@ -1,0 +1,301 @@
+import { openBackup, sealBackup } from '../crypto/backup';
+import { type Bytes, randomBytes } from '../crypto/bytes';
+import { importKey, open, openBytes, seal, sealBytes } from '../crypto/cipher';
+import { KDF, type KdfSettings, keyFromSecret, keyFromSensor } from '../crypto/kdf';
+import { devicePasskeys, type Passkeys } from '../crypto/passkey';
+import { type SealedRecord, VaultDB } from './db';
+import { applyChanges, type Change, emptyData, type Kind, KINDS, type VaultData } from './model';
+
+export type VaultStatus = 'loading' | 'new' | 'locked' | 'open';
+
+export interface VaultState {
+  readonly status: VaultStatus;
+  /** Decrypted records. Only present while open. */
+  readonly data: VaultData | null;
+  readonly fingerprint: boolean;
+}
+
+export type Unlock = { ok: true } | { ok: false; reason: 'wrong'; left: number } | { ok: false; reason: 'wait'; until: number };
+
+export interface Backup {
+  readonly changes: readonly Change[];
+  readonly count: number;
+  readonly savedAt: number;
+}
+
+interface Deps {
+  db: VaultDB;
+  passkeys: Passkeys;
+  now: () => number;
+  kdf: KdfSettings;
+  deriveKey: typeof keyFromSecret;
+}
+
+const FREE_TRIES = 5;
+const WAITS = [30, 60, 300, 900, 3600];
+
+/** Milliseconds to wait after this many wrong PINs in a row. */
+export const waitAfter = (fails: number): number => (fails < FREE_TRIES ? 0 : WAITS[Math.min(fails - FREE_TRIES, WAITS.length - 1)]! * 1000);
+
+const KEY_LABEL = 'data key';
+const labelOf = (kind: Kind, id: string) => `${kind}:${id}`;
+
+/**
+ * Holds everything, encrypted on disk and decrypted in memory while open.
+ * One random key encrypts the records. The PIN, and the fingerprint if added, each lock a copy of that key.
+ */
+export class Vault {
+  private readonly deps: Deps;
+  private state: VaultState = { status: 'loading', data: null, fingerprint: false };
+  private key: CryptoKey | null = null;
+  private readonly listeners = new Set<() => void>();
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(deps: Partial<Deps> = {}) {
+    this.deps = { db: deps.db ?? new VaultDB(), passkeys: devicePasskeys, now: Date.now, kdf: KDF, deriveKey: keyFromSecret, ...deps };
+  }
+
+  readonly getState = (): VaultState => this.state;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  private set(next: Partial<VaultState>) {
+    this.state = { ...this.state, ...next };
+    for (const listener of this.listeners) listener();
+  }
+
+  async init(): Promise<void> {
+    const [pin, fingerprint] = await Promise.all([this.deps.db.row('pin'), this.deps.db.row('fingerprint')]);
+    this.set({ status: pin ? 'locked' : 'new', data: null, fingerprint: !!fingerprint });
+  }
+
+  // --- Opening and closing ------------------------------------------------
+
+  async create(pin: string, changes: readonly Change[]): Promise<void> {
+    if (this.state.status !== 'new') throw new Error('This vault already exists');
+    await this.replaceAll(pin, changes);
+  }
+
+  async waitUntil(): Promise<number> {
+    const tries = await this.deps.db.row('tries');
+    return tries && tries.until > this.deps.now() ? tries.until : 0;
+  }
+
+  /** Checks a PIN and gives back the raw data key. Counts the try before checking, so quitting mid-check gains nothing. */
+  private async checkPin(pin: string): Promise<{ result: Unlock; raw?: Bytes }> {
+    const { db, now, deriveKey } = this.deps;
+    const until = await this.waitUntil();
+    if (until) return { result: { ok: false, reason: 'wait', until } };
+    const row = await db.row('pin');
+    if (!row) throw new Error('No vault yet');
+    const fails = ((await db.row('tries'))?.fails ?? 0) + 1;
+    const wait = waitAfter(fails);
+    const nextUntil = wait ? now() + wait : 0;
+    await db.meta.put({ key: 'tries', fails, until: nextUntil });
+    const pinKey = await deriveKey(pin, row.salt, row.kdf);
+    let raw: Bytes;
+    try {
+      raw = await openBytes(pinKey, row, KEY_LABEL);
+    } catch {
+      return { result: nextUntil ? { ok: false, reason: 'wait', until: nextUntil } : { ok: false, reason: 'wrong', left: FREE_TRIES - fails } };
+    }
+    await db.meta.delete('tries');
+    return { result: { ok: true }, raw };
+  }
+
+  async unlockWithPin(pin: string): Promise<Unlock> {
+    const { result, raw } = await this.checkPin(pin);
+    if (raw) await this.openWith(raw);
+    return result;
+  }
+
+  async unlockWithFingerprint(): Promise<boolean> {
+    const row = await this.deps.db.row('fingerprint');
+    if (!row) return false;
+    const secret = await this.deps.passkeys.get(row.credentialId, row.salt);
+    if (!secret) return false;
+    let raw: Bytes;
+    try {
+      raw = await openBytes(await keyFromSensor(secret), row, KEY_LABEL);
+    } catch {
+      return false;
+    }
+    await this.deps.db.meta.delete('tries');
+    await this.openWith(raw);
+    return true;
+  }
+
+  private async openWith(raw: Bytes) {
+    // A save from just before it locked may still be on its way.
+    await this.queue;
+    const key = await importKey(raw);
+    raw.fill(0);
+    const rows = await this.deps.db.records.toArray();
+    const changes = await Promise.all(
+      rows.map(async (row) => ({ kind: row.kind, id: row.id, value: await open(key, row, labelOf(row.kind, row.id)) }) as Change),
+    );
+    this.key = key;
+    this.set({ status: 'open', data: applyChanges(emptyData(), changes) });
+  }
+
+  lock(): void {
+    if (this.state.status !== 'open') return;
+    this.key = null;
+    this.set({ status: 'locked', data: null });
+  }
+
+  // --- Changing PIN and fingerprint ----------------------------------------
+
+  private async lockWithPin(raw: Bytes, pin: string) {
+    const salt = randomBytes(16);
+    const { kdf, deriveKey } = this.deps;
+    return { key: 'pin' as const, salt, kdf, ...(await sealBytes(await deriveKey(pin, salt, kdf), raw, KEY_LABEL)) };
+  }
+
+  async testPin(pin: string): Promise<Unlock> {
+    const { result, raw } = await this.checkPin(pin);
+    raw?.fill(0);
+    return result;
+  }
+
+  async changePin(current: string, next: string): Promise<Unlock> {
+    const { result, raw } = await this.checkPin(current);
+    if (raw) {
+      await this.deps.db.meta.put(await this.lockWithPin(raw, next));
+      raw.fill(0);
+    }
+    return result;
+  }
+
+  readonly fingerprintSupported = (): Promise<boolean> => this.deps.passkeys.supported();
+
+  async addFingerprint(pin: string): Promise<'added' | 'wrong-pin' | 'not-supported' | 'cancelled'> {
+    const { raw } = await this.checkPin(pin);
+    if (!raw) return 'wrong-pin';
+    const salt = randomBytes(32);
+    try {
+      const created = await this.deps.passkeys.create(salt);
+      // Some phones only answer at the next sign-in, not when the passkey is made.
+      const secret = created.secret ?? (await this.deps.passkeys.get(created.credentialId, salt));
+      if (!secret) return 'not-supported';
+      const box = await sealBytes(await keyFromSensor(secret), raw, KEY_LABEL);
+      await this.deps.db.meta.put({ key: 'fingerprint', credentialId: created.credentialId, salt, ...box });
+      this.set({ fingerprint: true });
+      return 'added';
+    } catch (error) {
+      if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) return 'cancelled';
+      return 'not-supported';
+    } finally {
+      raw.fill(0);
+    }
+  }
+
+  async removeFingerprint(): Promise<void> {
+    await this.deps.db.meta.delete('fingerprint');
+    this.set({ fingerprint: false });
+  }
+
+  // --- Saving ---------------------------------------------------------------
+
+  private async sealAll(key: CryptoKey, changes: readonly Change[]) {
+    const puts: SealedRecord[] = await Promise.all(
+      changes.filter(({ value }) => value).map(async ({ kind, id, value }) => ({ kind, id, ...(await seal(key, value, labelOf(kind, id))) })),
+    );
+    const drops = changes.filter(({ value }) => !value).map(({ kind, id }): [string, string] => [kind, id]);
+    return { puts, drops };
+  }
+
+  /** Runs one thing after the other. A late save never lands on top of a restored or erased vault. */
+  private alone<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(work);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Each save sees the result of the one before. Memory changes only once the phone has saved. */
+  update(work: (data: VaultData) => readonly Change[]): Promise<void> {
+    return this.alone(async () => {
+      const { key } = this;
+      const { data } = this.state;
+      if (!key || !data) throw new Error('The vault is locked');
+      const changes = work(data);
+      if (!changes.length) return;
+      const { puts, drops } = await this.sealAll(key, changes);
+      const { db } = this.deps;
+      await db.transaction('rw', db.records, async () => {
+        if (drops.length) await db.records.bulkDelete(drops);
+        if (puts.length) await db.records.bulkPut(puts);
+      });
+      if (this.key === key) this.set({ data: applyChanges(data, changes) });
+    });
+  }
+
+  commit(changes: readonly Change[]): Promise<void> {
+    return this.update(() => changes);
+  }
+
+  // --- Backup ---------------------------------------------------------------
+
+  async exportBackup(password: string): Promise<string> {
+    await this.queue;
+    const { data } = this.state;
+    if (!data) throw new Error('The vault is locked');
+    const records = KINDS.flatMap((kind) => [...(data[kind] as ReadonlyMap<string, unknown>)].map(([id, value]) => ({ kind, id, value })));
+    return sealBackup({ savedAt: this.deps.now(), records }, password, this.deps.kdf);
+  }
+
+  /** Opens and checks a backup without touching anything. Throws a BackupError when it can't. */
+  async readBackup(text: string, password: string): Promise<Backup> {
+    const payload = (await openBackup(text, password)) as { savedAt: number; records: Change[] };
+    const changes = payload.records.filter(({ kind, id, value }) => KINDS.includes(kind) && id && value);
+    return { changes, count: changes.length, savedAt: payload.savedAt };
+  }
+
+  /** Replaces everything with the backup. Needs a new PIN unless the vault is open. */
+  restore(backup: Backup, newPin?: string): Promise<void> {
+    if (newPin) return this.replaceAll(newPin, backup.changes);
+    return this.alone(async () => {
+      const { key } = this;
+      if (!key) throw new Error('A new PIN is needed');
+      const { puts } = await this.sealAll(key, backup.changes);
+      const { db } = this.deps;
+      await db.transaction('rw', db.records, async () => {
+        await db.records.clear();
+        await db.records.bulkPut(puts);
+      });
+      if (this.key === key) this.set({ data: applyChanges(emptyData(), backup.changes) });
+    });
+  }
+
+  private replaceAll(pin: string, changes: readonly Change[]): Promise<void> {
+    return this.alone(async () => {
+      const raw = randomBytes(32);
+      const key = await importKey(raw);
+      const pinRow = await this.lockWithPin(raw, pin);
+      raw.fill(0);
+      const { puts } = await this.sealAll(key, changes);
+      const { db } = this.deps;
+      await db.transaction('rw', db.meta, db.records, async () => {
+        await Promise.all([db.meta.clear(), db.records.clear()]);
+        await db.meta.put(pinRow);
+        await db.records.bulkPut(puts);
+      });
+      this.key = key;
+      this.set({ status: 'open', data: applyChanges(emptyData(), changes), fingerprint: false });
+    });
+  }
+
+  erase(): Promise<void> {
+    return this.alone(async () => {
+      const { db } = this.deps;
+      await db.transaction('rw', db.meta, db.records, async () => {
+        await Promise.all([db.meta.clear(), db.records.clear()]);
+      });
+      this.key = null;
+      this.set({ status: 'new', data: null, fingerprint: false });
+    });
+  }
+}

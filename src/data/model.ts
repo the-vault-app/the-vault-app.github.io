@@ -1,0 +1,343 @@
+import type { ISODate } from '../core/dates';
+import type { Cents, Lang } from '../core/money';
+import type { Cadence } from '../core/schedule';
+
+export type Id = string;
+
+export type BankId = 'scotia' | 'bmo' | 'wealthsimple' | 'other';
+export type AccountType = 'chequing' | 'savings' | 'cash' | 'card' | 'tfsa' | 'loan';
+
+export interface Account {
+  id: Id;
+  name: string;
+  bank: BankId;
+  type: AccountType;
+  last4?: string | undefined;
+  /** Counts toward safe-to-spend. Never true for the TFSA, cards and loans. */
+  spendable: boolean;
+  /** Last known balance. Debts are negative. */
+  balance: Cents;
+  /** The day that balance was true, and the exact moment it was entered. */
+  balanceDate: ISODate;
+  balanceAt: number;
+  balanceFrom: 'you' | 'statement';
+  /** Cards: old debt as of that balance, kept apart from new purchases. Positive. */
+  carried?: Cents | undefined;
+  /** Yearly interest rate in percent. */
+  apr?: number | undefined;
+  creditLimit?: Cents | undefined;
+  /** Bills (`repeat|date`) you said were not taken out yet when you typed this balance. */
+  pending?: readonly string[] | undefined;
+  order: number;
+  closed?: boolean | undefined;
+  createdAt: number;
+}
+
+export type TxKind = 'expense' | 'income' | 'transfer';
+export type IncomeType = 'pay' | 'side' | 'benefits' | 'other';
+
+export interface Transaction {
+  id: Id;
+  accountId: Id;
+  date: ISODate;
+  /** Out is negative. A refund is an expense above zero. */
+  cents: Cents;
+  kind: TxKind;
+  /** Clean name shown on screen. */
+  name: string;
+  /** Key that groups the same merchant together. */
+  merchant: string;
+  /** The bank's own words. */
+  raw?: string | undefined;
+  categoryId: Id;
+  categoryBy: 'auto' | 'rule' | 'you';
+  incomeType?: IncomeType | undefined;
+  /** Money came in and nobody said yet what it was. */
+  unsure?: boolean | undefined;
+  note?: string | undefined;
+  source: 'quick' | 'statement' | 'adjustment' | 'pay';
+  importId?: Id | undefined;
+  /** Same account, day, amount and bank text give the same key. Used to skip duplicates. */
+  bankKey?: string | undefined;
+  /** Set by hand: this is a payment of that repeat. Otherwise links are worked out on the fly. */
+  recurringId?: Id | undefined;
+  /** Adjustments: covers everything untracked after this day, up to `date`. */
+  since?: ISODate | undefined;
+  createdAt: number;
+}
+
+export interface Category {
+  id: Id;
+  /** Only your own categories carry a name. Built-in ones are translated. */
+  name?: string | undefined;
+  icon: string;
+  order: number;
+  hidden?: boolean | undefined;
+}
+
+/** "Always do this for this merchant." */
+export interface Rule {
+  id: Id;
+  merchant: string;
+  /** Learned on money coming in. Purchases at the same place have their own rule, and refunds follow them. */
+  into?: boolean | undefined;
+  categoryId?: Id | undefined;
+  kind?: TxKind | undefined;
+  incomeType?: IncomeType | undefined;
+  createdAt: number;
+}
+
+export interface Budget {
+  id: Id;
+  categoryId: Id;
+  cents: Cents;
+  period: 'week' | 'month';
+  createdAt: number;
+}
+
+export interface Recurring {
+  id: Id;
+  status: 'confirmed' | 'dismissed';
+  name: string;
+  merchant?: string | undefined;
+  /** Where it is paid from. */
+  accountId?: Id | undefined;
+  /** The card or loan this payment brings down. */
+  debtId?: Id | undefined;
+  categoryId: Id;
+  cadence: Cadence;
+  /** One real date of the series. */
+  anchor: ISODate;
+  day?: number | undefined;
+  /** Usual amount, always positive. */
+  cents: Cents;
+  min: Cents;
+  max: Cents;
+  from: 'found' | 'you' | 'statement';
+  /** The day you last set the amount. Payments seen after it adjust the amount by themselves. */
+  setOn?: ISODate | undefined;
+  createdAt: number;
+}
+
+export interface ImportBatch {
+  id: Id;
+  fileHash: string;
+  bank: BankId;
+  accountId: Id;
+  from: ISODate;
+  to: ISODate;
+  opening: Cents;
+  closing: Cents;
+  added: number;
+  duplicates: number;
+  matched: number;
+  at: number;
+  /** What the import replaced, so it can be undone. */
+  replaced: Transaction[];
+  accountBefore: Account | null;
+}
+
+export interface BalanceSnapshot {
+  id: Id;
+  accountId: Id;
+  date: ISODate;
+  cents: Cents;
+  from: 'you' | 'statement';
+}
+
+export interface Pay {
+  cents: Cents;
+  cadence: Cadence;
+  anchor: ISODate;
+  accountId?: Id | undefined;
+}
+
+export interface Settings {
+  id: 'settings';
+  /** 'savings': no income, money must last until `target`. 'pay': regular pay. */
+  mode: 'savings' | 'pay';
+  modeSince: ISODate;
+  target: ISODate;
+  pay?: Pay | undefined;
+  /** Put away every week while in pay mode. */
+  weeklySavings: Cents;
+  /** Never counted as spendable. */
+  cushion: Cents;
+  weekStartsOn: number;
+  quickAccountId?: Id | undefined;
+  /** First day of the last week you confirmed your balances for. */
+  checkedWeek?: ISODate | undefined;
+  lastBackupAt?: number | undefined;
+  /** Cards on the home screen you put off, with the day they may come back. */
+  snoozed: Record<string, ISODate>;
+  createdAt: number;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: habits and debt. Typed now so adding them needs no migration.
+
+export interface Goal {
+  id: Id;
+  name: string;
+  target: Cents;
+  saved: Cents;
+  by?: ISODate | undefined;
+  weekly?: Cents | undefined;
+  accountId?: Id | undefined;
+  createdAt: number;
+}
+
+export interface Wish {
+  id: Id;
+  name: string;
+  cents: Cents;
+  /** 48 hours after it was added. */
+  decideAt: number;
+  outcome?: 'bought' | 'skipped' | undefined;
+  createdAt: number;
+}
+
+export interface Reminder {
+  id: Id;
+  recurringId: Id;
+  daysBefore: number;
+  enabled: boolean;
+}
+
+export interface PayPlan {
+  id: Id;
+  steps: { label: string; cents?: Cents; percent?: number; goalId?: Id; accountId?: Id }[];
+  createdAt: number;
+}
+
+export interface DebtPlan {
+  id: Id;
+  accountId: Id;
+  method: 'avalanche' | 'snowball' | 'fixed';
+  extraMonthly: Cents;
+  createdAt: number;
+}
+
+export interface SpendingAlert {
+  id: Id;
+  categoryId?: Id | undefined;
+  above: Cents;
+  period: 'purchase' | 'week' | 'month';
+  enabled: boolean;
+}
+
+// Phase 3: big picture.
+
+export interface Asset {
+  id: Id;
+  name: string;
+  cents: Cents;
+  date: ISODate;
+  type: 'vehicle' | 'investment' | 'property' | 'other';
+}
+
+export interface TaxYear {
+  id: Id;
+  year: number;
+  tfsaRoom?: Cents | undefined;
+  tfsaContributed: Cents;
+  sideIncome: Cents;
+  sideExpenses: Cents;
+}
+
+export interface HealthScore {
+  id: Id;
+  month: string;
+  score: number;
+  parts: Record<string, number>;
+}
+
+// Phase 4: home screen widget.
+
+export interface WidgetSnapshot {
+  id: Id;
+  safeThisWeek: Cents;
+  weekEnds: ISODate;
+  at: number;
+}
+
+export interface Records {
+  account: Account;
+  transaction: Transaction;
+  category: Category;
+  rule: Rule;
+  budget: Budget;
+  recurring: Recurring;
+  import: ImportBatch;
+  snapshot: BalanceSnapshot;
+  settings: Settings;
+  goal: Goal;
+  wish: Wish;
+  reminder: Reminder;
+  payPlan: PayPlan;
+  debtPlan: DebtPlan;
+  alert: SpendingAlert;
+  asset: Asset;
+  taxYear: TaxYear;
+  healthScore: HealthScore;
+  widget: WidgetSnapshot;
+}
+
+export type Kind = keyof Records;
+
+export const KINDS: readonly Kind[] = [
+  'account', 'transaction', 'category', 'rule', 'budget', 'recurring', 'import', 'snapshot', 'settings',
+  'goal', 'wish', 'reminder', 'payPlan', 'debtPlan', 'alert',
+  'asset', 'taxYear', 'healthScore',
+  'widget',
+];
+
+/** Everything in the vault, decrypted, only ever in memory. */
+export type VaultData = { readonly [K in Kind]: ReadonlyMap<Id, Records[K]> };
+
+export type Change = { [K in Kind]: { kind: K; id: Id; value: Records[K] | null } }[Kind];
+
+export const put = <K extends Kind>(kind: K, value: Records[K]): Change => ({ kind, id: value.id, value }) as Change;
+export const drop = (kind: Kind, id: Id): Change => ({ kind, id, value: null }) as Change;
+
+export const emptyData = (): VaultData => Object.fromEntries(KINDS.map((kind) => [kind, new Map()])) as unknown as VaultData;
+
+export function applyChanges(data: VaultData, changes: readonly Change[]): VaultData {
+  const next: Record<string, Map<Id, unknown>> = { ...data } as never;
+  const copied = new Set<Kind>();
+  for (const { kind, id, value } of changes) {
+    if (!copied.has(kind)) {
+      next[kind] = new Map(data[kind] as ReadonlyMap<Id, unknown>);
+      copied.add(kind);
+    }
+    if (value) next[kind]!.set(id, value);
+    else next[kind]!.delete(id);
+  }
+  return next as unknown as VaultData;
+}
+
+/** The changes that put everything back the way it is in `before`. */
+export function inverse(before: VaultData, changes: readonly Change[]): Change[] {
+  const seen = new Set<string>();
+  return changes.flatMap(({ kind, id }) => {
+    if (seen.has(`${kind}:${id}`)) return [];
+    seen.add(`${kind}:${id}`);
+    const value = (before[kind] as ReadonlyMap<Id, Records[Kind]>).get(id);
+    return [{ kind, id, value: value ?? null } as Change];
+  });
+}
+
+/** Runs actions one after the other, each seeing what the ones before did. */
+export function chain(data: VaultData, ...steps: ((data: VaultData) => readonly Change[])[]): Change[] {
+  const all: Change[] = [];
+  for (const step of steps) {
+    const changes = step(data);
+    all.push(...changes);
+    data = applyChanges(data, changes);
+  }
+  return all;
+}
+
+export const newId = (): Id => crypto.randomUUID();
+
+export type { Lang };

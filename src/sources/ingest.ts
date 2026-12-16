@@ -1,0 +1,406 @@
+import { cardState, plannedCardPayments, POSTING_DAYS, shrinkGap } from '../core/balances';
+import { addDays, diffDays, type ISODate } from '../core/dates';
+import { type Identity, identify, isOperation } from '../core/merchants';
+import { type Cents, sum } from '../core/money';
+import { linkRepeats } from '../core/repeats';
+import { fold } from '../core/text';
+import {
+  type Account,
+  applyChanges,
+  type BalanceSnapshot,
+  type Change,
+  drop,
+  type ImportBatch,
+  newId,
+  put,
+  type Recurring,
+  type Rule,
+  type Transaction,
+  type VaultData,
+} from '../data/model';
+import type { ParsedLine, ParsedStatement } from './types';
+
+export interface LineReview {
+  /** new: will be added. known: already there. matched: confirms a quick add. */
+  status: 'new' | 'known' | 'matched';
+  tx: Transaction;
+  /** What you had typed, when the bank has another amount. */
+  typed?: Cents;
+}
+
+/** Everything an import would do, shown to you before anything is saved. */
+export interface StatementReview {
+  statement: ParsedStatement;
+  account: Account;
+  accountIsNew: boolean;
+  alreadyImported: ImportBatch | null;
+  lines: LineReview[];
+  added: number;
+  known: number;
+  matched: number;
+  /** Card statements print a payment and a due date: offered as a monthly bill. */
+  bill: Recurring | null;
+  billIsNew: boolean;
+  batch: ImportBatch;
+  changes: Change[];
+}
+
+const bankKey = (line: ParsedLine): string => `${line.date}|${line.cents}|${fold(`${line.type} ${line.text}`)}`;
+
+function findAccount(statement: ParsedStatement, accounts: Iterable<Account>): Account | undefined {
+  const same = [...accounts].filter((a) => !a.closed && a.bank === statement.bank && a.type === statement.type);
+  return (statement.last4 && same.find((a) => a.last4 === statement.last4)) || same.find((a) => !a.last4 || !statement.last4);
+}
+
+type Fits = (tx: Transaction, line: ParsedLine) => boolean;
+
+const samePrice: Fits = (tx, line) => tx.cents === line.cents;
+/** How far off the price you typed was, as a share of it. Small ones count as $6.67, so a dollar off is always fine. */
+const priceGap = (tx: Transaction, line: ParsedLine): number => Math.abs(tx.cents - line.cents) / Math.max(Math.abs(tx.cents), 667);
+/** Close enough for a rounded price, the tax, a small tip, or pay that changes a little. */
+const closePrice: Fits = (tx, line) => tx.cents > 0 === line.cents > 0 && priceGap(tx, line) <= 0.15;
+
+/** Pairs bank lines with what you typed, as many as possible: whatever misses its line counts twice. */
+function pairOff(typed: readonly Transaction[], lines: readonly ParsedLine[], fits: Fits): Map<ParsedLine, Transaction> {
+  const distance = (tx: Transaction, line: ParsedLine): number => {
+    const days = diffDays(tx.date, line.date);
+    // An account prints the day it was posted, rarely before you typed it. A card prints the day you bought it: you typed it a day late.
+    const wait = days >= 0 ? days : line.posted ? 0.5 : POSTING_DAYS - days;
+    return samePrice(tx, line) ? wait : wait + 2 + 50 * priceGap(tx, line);
+  };
+  const options = typed
+    .flatMap((tx) => lines.filter((line) => fits(tx, line)).map((line) => ({ tx, line, far: distance(tx, line) })))
+    .sort((a, b) => a.far - b.far);
+
+  // The closest ones first.
+  const pairs = new Map<ParsedLine, Transaction>();
+  const paired = new Set<Transaction>();
+  for (const { tx, line } of options) {
+    if (pairs.has(line) || paired.has(tx)) continue;
+    pairs.set(line, tx);
+    paired.add(tx);
+  }
+
+  // When something you typed is left over, others move to another line to make room. An exact price never moves to a close one.
+  const place = (tx: Transaction, tried: Set<ParsedLine>, exact = false): boolean => {
+    const open = options.filter((option) => option.tx === tx && !tried.has(option.line) && (!exact || samePrice(tx, option.line))).map(({ line }) => line);
+    const free = open.find((line) => !pairs.has(line));
+    if (free) {
+      pairs.set(free, tx);
+      return true;
+    }
+    return open.some((line) => {
+      if (tried.has(line)) return false;
+      tried.add(line);
+      const other = pairs.get(line)!;
+      if (!place(other, tried, samePrice(other, line))) return false;
+      pairs.set(line, tx);
+      return true;
+    });
+  };
+  for (const tx of typed) if (!paired.has(tx)) place(tx, new Set());
+  return pairs;
+}
+
+/** Which lines confirm what you typed: first on this account, then on your other ones, in case you picked the wrong card. */
+function confirmedBy(lines: readonly ParsedLine[], account: Account, data: VaultData): Map<ParsedLine, Transaction> {
+  const typed = [...data.transaction.values()].filter(({ source }) => source === 'quick' || source === 'pay');
+  const here = typed.filter((tx) => tx.accountId === account.id);
+  const elsewhere = typed.filter((tx) => tx.accountId !== account.id && ['chequing', 'savings', 'card'].includes(data.account.get(tx.accountId)?.type ?? ''));
+
+  // A close price is only for things you buy. The app expects your bills without you typing them.
+  const bills = new Set([...data.recurring.values()].filter(({ status }) => status === 'confirmed').map(({ merchant }) => merchant));
+  const bought = new Set(
+    lines.filter((line) => {
+      const { kind, merchant } = identify({ ...line, card: account.type === 'card' });
+      return line.cents < 0 && kind === 'expense' && !isOperation(merchant) && !bills.has(merchant);
+    }),
+  );
+  const fits = (tx: Transaction, line: ParsedLine, close: boolean): boolean => {
+    const late = diffDays(tx.date, line.date);
+    if (tx.source === 'pay') return Math.abs(late) <= 3 && closePrice(tx, line);
+    // The bank shows a purchase from a day before you typed it to five days after.
+    return late >= -1 && late <= POSTING_DAYS && (samePrice(tx, line) || (close && tx.kind === 'expense' && closePrice(tx, line)));
+  };
+
+  const found = pairOff(here, lines, (tx, line) => fits(tx, line, bought.has(line)));
+  const left = lines.filter((line) => !found.has(line));
+  return new Map([...found, ...pairOff(elsewhere, left, (tx, line) => fits(tx, line, false))]);
+}
+
+/** What you chose for this merchant. Money coming in has its own rule, and what counts as a refund follows the purchases. */
+function ruleFor(identity: Identity, cents: Cents, rules: readonly Rule[]): Rule | undefined {
+  if (isOperation(identity.merchant)) return undefined;
+  const find = (into: boolean) => rules.find((rule) => rule.merchant === identity.merchant && !!rule.into === into);
+  const bought = find(false);
+  if (cents < 0) return bought;
+  const came = find(true);
+  if ((came?.kind ?? identity.kind) !== 'expense') return came;
+  return bought && came ? { ...bought, ...came } : (came ?? bought);
+}
+
+function applyRule(identity: Identity, rule: Rule | undefined): Pick<Transaction, 'kind' | 'categoryId' | 'categoryBy' | 'incomeType' | 'unsure'> {
+  const kind = rule?.kind ?? identity.kind;
+  const incomeType = rule?.incomeType ?? identity.incomeType;
+  return {
+    kind,
+    categoryId: rule?.categoryId ?? identity.category,
+    categoryBy: rule ? 'rule' : 'auto',
+    ...(kind === 'income' && { incomeType: incomeType ?? 'other' }),
+    ...(identity.unsure && !rule && { unsure: true }),
+  };
+}
+
+export function reviewStatement(statement: ParsedStatement, data: VaultData, { hash, at }: { hash: string; at: number }): StatementReview {
+  const importId = newId();
+  const existing = findAccount(statement, data.account.values());
+  const isCard = statement.type === 'card';
+  const account: Account = existing ?? {
+    id: newId(),
+    name: '',
+    bank: statement.bank,
+    type: statement.type,
+    spendable: !isCard,
+    balance: statement.opening,
+    balanceDate: addDays(statement.from, -1),
+    balanceAt: at,
+    balanceFrom: 'statement',
+    order: data.account.size,
+    createdAt: at,
+  };
+  const mine = [...data.transaction.values()].filter((tx) => tx.accountId === account.id);
+  const batches = [...data.import.values()].filter((batch) => batch.accountId === account.id);
+  const rules = [...data.rule.values()];
+
+  // What is already here, as a pile to take from: two identical coffees need two matches.
+  // Only a statement for some of the same days can repeat a line. The next card statement can still start
+  // with a day from the last one, because it prints the day you bought something.
+  const shared = new Set(batches.filter((batch) => batch.from <= statement.to && statement.from <= batch.to).map(({ id }) => id));
+  const unused = new Set(mine.filter((tx) => tx.source === 'statement' && tx.importId && shared.has(tx.importId)));
+  const known = new Map<ParsedLine, Transaction>();
+  for (const line of statement.lines) {
+    const here = [...unused];
+    // Same month imported in the other language: the words differ, the day and amount don't.
+    const found = here.find((tx) => tx.bankKey === bankKey(line)) ?? here.find((tx) => tx.bankKey?.startsWith(`${line.date}|${line.cents}|`));
+    if (!found) continue;
+    unused.delete(found);
+    known.set(line, found);
+  }
+
+  const confirmed = confirmedBy(statement.lines.filter((line) => !known.has(line)), account, data);
+  const replaced: Transaction[] = [];
+  const fresh: Transaction[] = [];
+  const lines = statement.lines.map((line): LineReview => {
+    const here = known.get(line);
+    if (here) return { status: 'known', tx: here };
+
+    const identity = identify({ ...line, card: isCard });
+    const rule = ruleFor(identity, line.cents, rules);
+    const tx: Transaction = {
+      id: newId(),
+      accountId: account.id,
+      date: line.date,
+      cents: line.cents,
+      name: identity.name,
+      merchant: identity.merchant,
+      raw: [line.type, line.text].filter(Boolean).join(' | '),
+      ...applyRule(identity, rule),
+      source: 'statement',
+      importId,
+      bankKey: bankKey(line),
+      createdAt: at,
+    };
+    const quick = confirmed.get(line);
+    if (quick) {
+      replaced.push(quick);
+      const merged: Transaction = {
+        ...tx,
+        id: quick.id,
+        kind: quick.kind,
+        categoryId: quick.categoryId,
+        categoryBy: 'you',
+        incomeType: quick.incomeType,
+        unsure: undefined,
+        note: quick.note,
+        createdAt: quick.createdAt,
+      };
+      return { status: 'matched', tx: merged, ...(quick.cents !== line.cents && { typed: quick.cents }) };
+    }
+    if (identity.reversal) {
+      const bought = [...mine, ...fresh]
+        .filter((other) => other.merchant === tx.merchant && other.cents === -tx.cents && other.date <= tx.date && diffDays(other.date, tx.date) <= 45)
+        .sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+      if (bought) Object.assign(tx, { categoryId: bought.categoryId, categoryBy: bought.categoryBy });
+    }
+    fresh.push(tx);
+    return { status: 'new', tx };
+  });
+
+  const changes: Change[] = lines.filter(({ status }) => status !== 'known').map(({ tx }) => put('transaction', tx));
+
+  // Cash taken from a machine goes into the wallet.
+  const wallet = [...data.account.values()].find((other) => other.type === 'cash' && !other.closed);
+  if (wallet) {
+    for (const tx of fresh.filter(({ merchant }) => merchant === 'cash-out')) {
+      changes.push(put('transaction', { ...tx, id: newId(), accountId: wallet.id, cents: -tx.cents, bankKey: undefined }));
+    }
+  }
+
+  // "Not tracked" money is explained, partly or fully, by the lines that just came in.
+  // Confirmed bills don't count here: they were already expected when you typed that balance.
+  const bills = linkRepeats([...mine, ...fresh], [...data.recurring.values()]);
+  for (const gap of mine.filter((tx) => tx.source === 'adjustment')) {
+    const since = gap.since ?? gap.date;
+    const explained = sum(fresh.filter((tx) => tx.kind === gap.kind && tx.date > since && tx.date <= gap.date && !bills.has(tx.id)).map((tx) => tx.cents));
+    if (!explained && statement.to < gap.date) continue;
+    replaced.push(gap);
+    const left = statement.to >= gap.date ? null : shrinkGap(gap, explained);
+    changes.push(left ? put('transaction', left) : drop('transaction', gap.id));
+  }
+
+  const oldBill = [...data.recurring.values()].find((bill) => bill.debtId === account.id);
+  const updated = nextAccount(statement, account, !existing, [...mine, ...fresh, ...lines.filter((l) => l.status === 'matched').map((l) => l.tx)], oldBill, at);
+  changes.push(put('account', updated));
+  for (const snapshot of snapshotsOf(statement, account.id)) if (!data.snapshot.has(snapshot.id)) changes.push(put('snapshot', snapshot));
+
+  const count = (status: LineReview['status']) => lines.filter((line) => line.status === status).length;
+  const batch: ImportBatch = {
+    id: importId,
+    fileHash: hash,
+    bank: statement.bank,
+    accountId: account.id,
+    from: statement.from,
+    to: statement.to,
+    opening: statement.opening,
+    closing: statement.closing,
+    added: count('new'),
+    duplicates: count('known'),
+    matched: count('matched'),
+    at,
+    replaced,
+    accountBefore: existing ?? null,
+  };
+  changes.push(put('import', batch));
+
+  const bill = cardBill(statement, updated, oldBill, data.account.values(), at);
+  return {
+    statement,
+    account: updated,
+    accountIsNew: !existing,
+    alreadyImported:
+      batches.find((other) => other.from === statement.from && other.to === statement.to && (other.fileHash === hash || batch.added + batch.matched === 0)) ?? null,
+    lines,
+    added: batch.added,
+    known: batch.duplicates,
+    matched: batch.matched,
+    bill,
+    billIsNew: !!bill && !oldBill,
+    batch,
+    changes,
+  };
+}
+
+/** Moves the known balance to the end of the statement, unless you typed a newer one. */
+function nextAccount(statement: ParsedStatement, account: Account, isNew: boolean, txs: Transaction[], bill: Recurring | undefined, at: number): Account {
+  const facts: Partial<Account> = {
+    ...(statement.last4 && { last4: statement.last4 }),
+    ...(statement.apr !== undefined && { apr: statement.apr }),
+    ...(statement.creditLimit !== undefined && { creditLimit: statement.creditLimit }),
+  };
+  if (!isNew && statement.to <= account.balanceDate) return { ...account, ...facts };
+  const owed = -statement.closing;
+  const carried =
+    statement.type !== 'card'
+      ? undefined
+      : isNew || account.balanceDate > statement.to
+        ? Math.max(0, owed)
+        : Math.max(0, Math.min(owed, cardState(account, txs, { plannedPayments: plannedCardPayments(account, txs, bill), until: statement.to }).carried));
+  return {
+    ...account,
+    ...facts,
+    balance: statement.closing,
+    balanceDate: statement.to,
+    balanceAt: at,
+    balanceFrom: 'statement',
+    ...(carried !== undefined && { carried }),
+  };
+}
+
+function snapshotsOf(statement: ParsedStatement, accountId: string): BalanceSnapshot[] {
+  const at = (date: ISODate, cents: Cents): BalanceSnapshot => ({ id: `${accountId}:${date}`, accountId, date, cents, from: 'statement' });
+  return [at(addDays(statement.from, -1), statement.opening), at(statement.to, statement.closing)];
+}
+
+function cardBill(statement: ParsedStatement, card: Account, old: Recurring | undefined, accounts: Iterable<Account>, at: number): Recurring | null {
+  const { minPayment, dueDate } = statement;
+  if (!minPayment || !dueDate || old?.status === 'dismissed') return null;
+  if (old) {
+    if (old.from !== 'statement' || old.anchor >= dueDate) return null;
+    return { ...old, cents: minPayment, min: Math.min(old.min, minPayment), max: Math.max(old.max, minPayment), anchor: dueDate, day: undefined };
+  }
+  const spendable = [...accounts].filter((a) => a.spendable && !a.closed && a.type !== 'cash');
+  return {
+    id: newId(),
+    status: 'confirmed',
+    name: '',
+    merchant: 'card-payment',
+    accountId: (spendable.find((a) => a.bank === card.bank) ?? spendable[0])?.id,
+    debtId: card.id,
+    categoryId: 'debt',
+    cadence: 'monthly',
+    anchor: dueDate,
+    cents: minPayment,
+    min: minPayment,
+    max: minPayment,
+    from: 'statement',
+    createdAt: at,
+  };
+}
+
+/** The changes to save once you agree. The card payment is only added if you leave it ticked. */
+export const saveReview = (review: StatementReview, { withBill = true } = {}): Change[] =>
+  withBill && review.bill ? [...review.changes, put('recurring', review.bill)] : review.changes;
+
+export interface StatementFile {
+  hash: string;
+  statement: ParsedStatement;
+}
+
+/** Reviews several statements at once, oldest first, each one knowing what the ones before it would add. */
+export function reviewAll(files: readonly StatementFile[], data: VaultData, { at, withBill = true }: { at: number; withBill?: boolean }): StatementReview[] {
+  let state = data;
+  return [...files]
+    .sort((a, b) => (a.statement.to < b.statement.to ? -1 : a.statement.to > b.statement.to ? 1 : 0))
+    .map(({ hash, statement }) => {
+      const review = reviewStatement(statement, state, { hash, at });
+      state = applyChanges(state, saveReview(review, { withBill }));
+      return review;
+    });
+}
+
+/** Puts everything back the way it was before that import. */
+export function undoImport(batch: ImportBatch, data: VaultData): Change[] {
+  const changes: Change[] = [];
+  const imported = [...data.transaction.values()].filter((tx) => tx.importId === batch.id);
+  for (const tx of imported) changes.push(drop('transaction', tx.id));
+  for (const tx of batch.replaced) changes.push(put('transaction', tx));
+  changes.push(drop('import', batch.id));
+
+  const others = [...data.import.values()].filter((other) => other.id !== batch.id && other.accountId === batch.accountId);
+  for (const date of [addDays(batch.from, -1), batch.to]) {
+    const stillUsed = others.some((other) => other.to === date || addDays(other.from, -1) === date);
+    const id = `${batch.accountId}:${date}`;
+    if (!stillUsed && data.snapshot.has(id)) changes.push(drop('snapshot', id));
+  }
+
+  const account = data.account.get(batch.accountId);
+  if (!account) return changes;
+  const leftover = [...data.transaction.values()].some((tx) => tx.accountId === account.id && tx.importId !== batch.id);
+  if (!batch.accountBefore && !others.length && !leftover) {
+    changes.push(drop('account', account.id));
+    for (const bill of data.recurring.values()) if (bill.debtId === account.id && bill.from === 'statement') changes.push(drop('recurring', bill.id));
+  } else if (batch.accountBefore && account.balanceFrom === 'statement' && account.balanceDate === batch.to) {
+    changes.push(put('account', { ...batch.accountBefore, name: account.name }));
+  }
+  return changes;
+}
