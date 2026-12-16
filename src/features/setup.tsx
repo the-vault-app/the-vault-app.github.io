@@ -32,8 +32,6 @@ export function Setup({ onDone }: { onDone: () => void }) {
   const place = { n: steps.indexOf(step) + 1, of: steps.length };
   const createWith = async (chosen: string) => {
     await vault.create(chosen, [put('settings', freshSettings(today, Date.now()))]);
-    // The browser may clear websites it thinks nobody needs. This asks it to keep this one.
-    void navigator.storage?.persist?.();
     pin.current = canFingerprint ? chosen : '';
     setStep(canFingerprint ? 'fingerprint' : 'money');
   };

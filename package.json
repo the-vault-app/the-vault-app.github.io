@@ -1,7 +1,7 @@
 {
   "name": "the-vault",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "A private, offline money app. Everything stays on your device.",
   "license": "UNLICENSED",

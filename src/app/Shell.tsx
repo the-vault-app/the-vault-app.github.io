@@ -21,6 +21,7 @@ import { TxSheet } from '../features/tx';
 import { cx } from '../ui/bits';
 import { type OpenSheet, useApp } from './context';
 import { takeWaiting } from './files';
+import { keepData } from './install';
 import { useLang } from './lang';
 import { buzz } from './prefs';
 import { go, type Route, useRoute } from './router';
@@ -32,6 +33,7 @@ export function Shell() {
   const { sheets, open, close } = useApp();
   const Screen = SCREENS[route];
   useLayoutEffect(() => void scrollTo(0, 0), [route]);
+  useEffect(() => void keepData(), []);
   useEffect(() => {
     const files = takeWaiting();
     if (files.length) open({ sheet: 'import', files });

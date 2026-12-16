@@ -1,6 +1,23 @@
-import { choosePin, expect, hands, PIN, start, test, typePin, words } from './app';
+import type { Page } from '@playwright/test';
+import { choosePin, expect, hands, openEmpty, openSample, PIN, start, test, typePin, words } from './app';
 
 const t = words.en;
+
+/** A phone that only promises to keep the data once the app is installed, as Chrome does. Counts how often it was asked. */
+async function pickyPhone(page: Page) {
+  await page.addInitScript(() => {
+    navigator.storage.persisted = async () => !!localStorage.getItem('test-kept');
+    navigator.storage.persist = async () => {
+      localStorage.setItem('test-asked', String(Number(localStorage.getItem('test-asked')) + 1));
+      if (localStorage.getItem('test-installed')) localStorage.setItem('test-kept', 'yes');
+      return navigator.storage.persisted();
+    };
+  });
+  return {
+    asked: () => page.evaluate(() => Number(localStorage.getItem('test-asked'))),
+    install: () => page.evaluate(() => localStorage.setItem('test-installed', 'yes')),
+  };
+}
 
 test('the first start ends on the weekly number', async ({ page }) => {
   await start(page);
@@ -102,6 +119,30 @@ test('a phone with no room left says so, and the pad still works', async ({ page
   await page.getByRole('button', { name: t.fingerprint.on }).click();
   await expect(page.locator('.toast')).toContainText(t.fingerprint.cancelled);
   await expect(page.getByRole('heading', { name: t.setup.moneyTitle })).toBeVisible();
+});
+
+test('the phone is asked to keep the data until it says yes', async ({ page }) => {
+  const phone = await pickyPhone(page);
+  const reopen = async () => {
+    await page.reload();
+    await typePin(page);
+    await expect(page.locator('.tabs')).toBeVisible();
+  };
+  await openEmpty(page);
+  await expect.poll(phone.asked).toBe(1);
+  // It said no in the browser. Installed after that, it gets asked again.
+  await phone.install();
+  await reopen();
+  await expect.poll(phone.asked).toBe(2);
+  // It said yes: no need to insist.
+  await reopen();
+  expect(await phone.asked()).toBe(2);
+});
+
+test('the phone is asked to keep a restored backup too', async ({ page }) => {
+  const phone = await pickyPhone(page);
+  await openSample(page);
+  await expect.poll(phone.asked).toBe(1);
 });
 
 test('no digit is lost, however fast you type', async ({ page }) => {

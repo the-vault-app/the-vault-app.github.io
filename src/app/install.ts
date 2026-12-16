@@ -17,6 +17,15 @@ addEventListener('beforeinstallprompt', (event) => {
 });
 addEventListener('appinstalled', () => set(null));
 
+/**
+ * A phone running out of room may clear the websites it thinks nobody needs. It often promises to keep this one
+ * only once it's installed, so after a no it gets asked again at the next opening.
+ */
+export async function keepData(): Promise<void> {
+  if (await navigator.storage?.persisted?.()) return;
+  await navigator.storage?.persist?.();
+}
+
 /** Shows the phone's own install window. Null when it's already installed or the browser can't. */
 export function useInstall(): (() => void) | null {
   const prompt = useSyncExternalStore(
