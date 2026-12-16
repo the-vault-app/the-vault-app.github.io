@@ -157,7 +157,7 @@ test('nothing readable is stored on the phone', async ({ page }) => {
   });
   expect(stored.rows.length).toBeGreaterThan(80);
   const everything = stored.rows.join(' ') + stored.other;
-  for (const secret of ['Zed', 'Bidule', 'Magog', 'scotia', 'chequing', '352775', PIN, PASSWORD]) expect(everything).not.toContain(secret);
+  for (const secret of ['Musique Zed', 'Bidule', 'Magog', 'scotia', 'chequing', '352775', PIN, PASSWORD]) expect(everything).not.toContain(secret);
 });
 
 test('the lock screen speaks your language', async ({ page }) => {

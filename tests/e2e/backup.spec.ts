@@ -28,7 +28,10 @@ test('a backup made here opens on another phone', async ({ page, browser }) => {
   const saved = await download;
   expect(saved.suggestedFilename()).toBe('vault-backup-2030-11-19.txt');
   const text = await readFile(await saved.path(), 'utf8');
-  for (const secret of ['Zed', 'chequing', 'Hot-dog', '352775', 'better']) expect(text).not.toContain(secret);
+  // Also behind the base64. The words are long: three letters can turn up in there by luck.
+  const inside = Buffer.from((JSON.parse(text) as { data: string }).data, 'base64').toString('latin1');
+  expect(inside.length).toBeGreaterThan(1000);
+  for (const secret of ['Musique Zed', 'chequing', 'Hot-dog', '352775', 'better']) expect(text + inside).not.toContain(secret);
   await sheet().getByRole('button', { name: t.go.close }).click();
   await expect(row(t.settings.makeBackup)).toContainText('Last one today');
 
