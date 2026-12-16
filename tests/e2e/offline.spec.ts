@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { scotiaChequing } from '../fixtures/statements';
-import { expect, hands, openSample, pick, problemsOf, test, typePin, words } from './app';
+import { background, expect, hands, openSample, pick, problemsOf, test, typePin, words } from './app';
 import { site } from './site';
 
 const installed = (page: Page) => page.evaluate(async () => {
@@ -91,6 +91,29 @@ test('a new version waits for a good moment', async ({ page, context }) => {
   await updated(again, 4);
   await typePin(again);
   await expect(again.locator('.tabs')).toBeVisible();
+  await server.stop();
+});
+
+test('an app that stays open looks for a new version when you come back', async ({ page }) => {
+  const server = await site();
+  const t = await openSample(page, { url: server.url });
+  await installed(page);
+  const { weekly } = hands(page, t);
+  const leave = async (time: string) => {
+    await background(page, true);
+    await page.clock.fastForward(time);
+    await background(page, false);
+  };
+  server.publish();
+  const before = server.asked.length;
+  await leave('00:30');
+  await expect(weekly).toHaveText('$72');
+  expect(server.asked.slice(before)).toEqual([]);
+
+  await leave('05:00:00');
+  await updated(page, 2);
+  await typePin(page);
+  await expect(weekly).toHaveText('$72');
   await server.stop();
 });
 
