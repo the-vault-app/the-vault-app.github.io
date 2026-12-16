@@ -327,6 +327,7 @@ export class Vault {
     });
   }
 
+  /** From any window, like erasing: if you forgot your PIN, the one you're in never opened it. */
   private replaceAll(pin: string, changes: readonly Change[]): Promise<void> {
     return this.alone(async () => {
       const raw = randomBytes(32);

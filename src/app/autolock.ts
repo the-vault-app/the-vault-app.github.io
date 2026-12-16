@@ -25,8 +25,8 @@ export function createAutoLock({ lock, minutes }: Deps) {
     },
     back() {
       clearTimeout(timer);
-      // Phones pause timers in the background, so the clock has the last word.
-      if (leftAt && limit && Date.now() - leftAt >= limit) lock();
+      // Phones pause timers in the background, so the clock has the last word. Also when it only opened once you were gone.
+      if (leftAt && Date.now() - leftAt >= limit) lock();
       leftAt = 0;
     },
     /** Leaving for a moment is part of what you're doing. Call the result when that's over. */

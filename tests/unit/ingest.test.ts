@@ -57,6 +57,12 @@ describe('accounts', () => {
     expect([...data.account.values()]).toMatchObject([{ id: 'chq', type: 'chequing' }]);
   });
 
+  test('two account numbers that end the same are told apart by the kind of account', () => {
+    const both = world(put('account', account({ last4: '2233' })), put('account', account({ id: 'sav', type: 'savings', last4: '2233', order: 1 })));
+    expect(importInto(both, statement([], { type: 'savings' })).review.account.id).toBe('sav');
+    expect(importInto(both, statement([])).review.account.id).toBe('chq');
+  });
+
   test('a savings statement never takes over your chequing account', () => {
     const { data } = importInto(world(put('account', account())), statement([], { type: 'savings' }));
     expect([...data.account.values()].map(({ type }) => type)).toEqual(['chequing', 'savings']);

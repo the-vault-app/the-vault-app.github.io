@@ -45,6 +45,16 @@ describe('auto-lock', () => {
     expect(lock).toHaveBeenCalledOnce();
   });
 
+  test('"right away" also locks an app that opened behind your back', () => {
+    const { lock, auto } = start(0);
+    // You typed your PIN and left while it was being checked: nothing to lock yet.
+    auto.left();
+    expect(lock).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(2_000);
+    auto.back();
+    expect(lock).toHaveBeenCalledTimes(2);
+  });
+
   test('choosing a PDF or checking the bank app does not lock, for five minutes', () => {
     const { lock, auto } = start(0);
     const release = auto.hold();
