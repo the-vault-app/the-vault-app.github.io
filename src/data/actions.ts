@@ -3,7 +3,7 @@ import { addDays, type ISODate, isMonthEnd, maxDate, weekStartOf } from '../core
 import { isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
 import type { RepeatSuggestion } from '../core/repeats';
-import { type Cadence, CADENCES } from '../core/schedule';
+import { type Cadence, CADENCES, nextOccurrence, type Schedule } from '../core/schedule';
 import { freshSettings } from '../core/settings';
 import { summarize } from '../core/summary';
 import {
@@ -18,6 +18,7 @@ import {
   type Id,
   type IncomeType,
   newId,
+  type Pay,
   put,
   type Recurring,
   type Settings,
@@ -331,6 +332,10 @@ export interface RepeatDraft {
 /** A date on the last day of a month means "the last day of every month". */
 const monthDay = (cadence: Cadence, anchor: ISODate): { day?: number } => (CADENCES[cadence].months && isMonthEnd(anchor) ? { day: 31 } : {});
 
+/** A date left the way it was shown changes nothing: in February "the 30th" shows as the 28th, and it must not become the 28th. */
+const datesOf = (old: Schedule | undefined, cadence: Cadence, shownFrom: ISODate, next: ISODate): Pick<Recurring, 'anchor' | 'day'> =>
+  old?.cadence === cadence && nextOccurrence(old, shownFrom) === next ? { anchor: old.anchor, day: old.day } : { anchor: next, day: monthDay(cadence, next).day };
+
 const fromSuggestion = (found: RepeatSuggestion, status: Recurring['status'], { today, now }: Moment): Recurring => ({
   id: newId(),
   status,
@@ -381,6 +386,7 @@ export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payF
   const card = data.account.get(cardId);
   if (!card || cents <= 0) return [];
   const old = [...data.recurring.values()].find(({ debtId }) => debtId === cardId);
+  const planned = old?.status === 'confirmed' ? old : undefined;
   const payers = [...data.account.values()].filter(({ spendable, closed, type }) => spendable && !closed && type !== 'cash');
   return [
     put('recurring', {
@@ -394,8 +400,7 @@ export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payF
       debtId: cardId,
       categoryId: 'debt',
       cadence: 'monthly',
-      anchor: next,
-      day: monthDay('monthly', next).day,
+      ...datesOf(planned, 'monthly', today, next),
       cents,
       min: cents,
       max: cents,
@@ -488,6 +493,14 @@ export function setBudget(data: VaultData, categoryId: Id, cents: Cents, period:
   if (cents <= 0) return old ? [drop('budget', old.id)] : [];
   return [put('budget', { id: old?.id ?? newId(), categoryId, cents, period, createdAt: old?.createdAt ?? now })];
 }
+
+/** `next` is the first payday after today. */
+export const planPay = (old: Pay | undefined, { cents, cadence, next }: { cents: Cents; cadence: Cadence; next: ISODate }, today: ISODate): Pay => ({
+  ...old,
+  cents,
+  cadence,
+  ...datesOf(old, cadence, addDays(today, 1), next),
+});
 
 export function changeSettings(data: VaultData, patch: Partial<Omit<Settings, 'id'>>, today: ISODate): Change[] {
   const old = settingsOf(data, today);

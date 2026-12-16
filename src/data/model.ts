@@ -149,6 +149,7 @@ export interface Pay {
   cents: Cents;
   cadence: Cadence;
   anchor: ISODate;
+  day?: number | undefined;
   accountId?: Id | undefined;
 }
 

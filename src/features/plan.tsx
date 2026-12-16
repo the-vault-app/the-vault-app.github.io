@@ -7,7 +7,7 @@ import type { Cadence } from '../core/schedule';
 import { nextOccurrence } from '../core/schedule';
 import { freshSettings } from '../core/settings';
 import { summarize } from '../core/summary';
-import { changeSettings } from '../data/actions';
+import { changeSettings, planPay } from '../data/actions';
 import { applyChanges, type Settings, type VaultData } from '../data/model';
 import { Button, CountUp, Segmented, Tile } from '../ui/bits';
 import { DateField, Fields, MoneyField, SelectField, Stepper } from '../ui/fields';
@@ -37,7 +37,7 @@ export function usePlanForm(data: VaultData, today: ISODate, wanted?: Settings['
   const patch: Partial<Settings> = {
     mode,
     cushion: Math.max(0, cushion ?? 0),
-    ...(mode === 'savings' ? { target } : { weeklySavings: Math.max(0, savings ?? 0), ...(pay && { pay: { ...settings.pay, cents: pay, cadence, anchor } }) }),
+    ...(mode === 'savings' ? { target } : { weeklySavings: Math.max(0, savings ?? 0), ...(pay && { pay: planPay(settings.pay, { cents: pay, cadence, next: anchor }, today) }) }),
   };
   const changes = (current: VaultData) => changeSettings(current, patch, today);
   const result = useMemo(() => (missing ? null : summarize(applyChanges(data, changes(data)), today).week.allowance), [data, today, missing, JSON.stringify(patch)]);

@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import type { ISODate } from '../../src/core/dates';
+import { nextOccurrence } from '../../src/core/schedule';
 import { summarize } from '../../src/core/summary';
 import {
-  addAccount, addLoan, addRepeat, alwaysFor, confirmRepeat, deleteAccount, deleteTransaction, dismissRepeat, editTransaction, gotPaid, guessPending, quickAdd, setBalances, setBudget, stopRepeat,
+  addAccount, addLoan, addRepeat, alwaysFor, confirmRepeat, deleteAccount, deleteTransaction, dismissRepeat, editTransaction, gotPaid, guessPending, planCardPayment, planPay, quickAdd, setBalances, setBudget, stopRepeat,
 } from '../../src/data/actions';
 import { applyChanges, type Change, type VaultData } from '../../src/data/model';
 import { account, FRIDAY, makeTx, repeat, settings, tx, world } from '../fixtures/world';
@@ -247,4 +248,59 @@ describe('accounts and pay', () => {
 
 test('makeTx gives every transaction its own id', () => {
   expect(makeTx(MONDAY, -1).id).not.toBe(makeTx(MONDAY, -1).id);
+});
+
+// In a short month, "the 31st" shows as the 28th. Saving the form again must not make it the 28th.
+describe('dates at the end of a month', () => {
+  const monthly = { cents: 64000, cadence: 'monthly' as const, anchor: '2031-01-31', accountId: 'chq' };
+  const IN_FEBRUARY = '2031-02-10';
+
+  test('pay on the 31st stays there', () => {
+    const saved = planPay(monthly, { cents: 65000, cadence: 'monthly', next: '2031-02-28' }, IN_FEBRUARY);
+    expect(saved).toMatchObject({ cents: 65000, accountId: 'chq' });
+    expect(nextOccurrence(saved, IN_FEBRUARY)).toBe('2031-02-28');
+    expect(nextOccurrence(saved, '2031-03-01')).toBe('2031-03-31');
+  });
+
+  test('pay on the 30th stays there too', () => {
+    const saved = planPay({ ...monthly, anchor: '2031-01-30' }, { cents: 64000, cadence: 'monthly', next: '2031-02-28' }, IN_FEBRUARY);
+    expect(nextOccurrence(saved, '2031-03-01')).toBe('2031-03-30');
+  });
+
+  test('a first payday on the last day of a month means every last day', () => {
+    const saved = planPay(undefined, { cents: 64000, cadence: 'monthly', next: '2031-02-28' }, IN_FEBRUARY);
+    expect(nextOccurrence(saved, '2031-03-01')).toBe('2031-03-31');
+  });
+
+  test('another date or rhythm counts from there', () => {
+    const moved = planPay(monthly, { cents: 64000, cadence: 'monthly', next: '2031-02-15' }, IN_FEBRUARY);
+    expect(nextOccurrence(moved, '2031-03-01')).toBe('2031-03-15');
+    const faster = planPay(monthly, { cents: 64000, cadence: 'biweekly', next: '2031-02-28' }, IN_FEBRUARY);
+    expect(nextOccurrence(faster, '2031-03-01')).toBe('2031-03-14');
+  });
+
+  describe('a card payment', () => {
+    const card = account({ id: 'card', type: 'card', balance: -180000, carried: 180000, order: 1 });
+    const payment = (anchor: ISODate) => repeat({ id: 'pay-card', merchant: 'card-payment', debtId: 'card', cadence: 'monthly', cents: 9000, anchor });
+
+    test('stays on its day when only the amount changes', () => {
+      const data = world(settings(), account(), card, payment('2031-01-30'));
+      const after = run(data, planCardPayment(data, 'card', { cents: 15000, next: '2031-02-28' }, at(IN_FEBRUARY)));
+      expect(after.recurring.get('pay-card')).toMatchObject({ cents: 15000 });
+      expect(nextOccurrence(after.recurring.get('pay-card')!, '2031-03-01')).toBe('2031-03-30');
+    });
+
+    test('moves when you pick another day', () => {
+      const data = world(settings(), account(), card, payment('2031-01-30'));
+      const after = run(data, planCardPayment(data, 'card', { cents: 9000, next: '2031-02-20' }, at(IN_FEBRUARY)));
+      expect(nextOccurrence(after.recurring.get('pay-card')!, '2031-03-01')).toBe('2031-03-20');
+    });
+
+    test('one that should be out by now still counts after changing the next ones', () => {
+      const data = world(settings(), account({ balance: 120000 }), card, payment('2030-11-03'));
+      expect(balance(data, 'chq', MONDAY)).toBe(111000);
+      const after = run(data, planCardPayment(data, 'card', { cents: 9500, next: '2030-12-03' }, at(MONDAY)));
+      expect(balance(after, 'chq', MONDAY)).toBe(110500);
+    });
+  });
 });
