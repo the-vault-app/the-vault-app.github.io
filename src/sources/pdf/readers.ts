@@ -62,6 +62,7 @@ const CLOSING = /^(solde de cloture|closing balance|closing totals|totaux de clo
 interface Section {
   bmo: boolean;
   account: string;
+  savings: boolean;
   opening: Cents | null;
   closing: Cents | null;
   start?: DayMonth | undefined;
@@ -70,15 +71,23 @@ interface Section {
 }
 
 const ACCOUNT_NUMBER = /(?<!\d)(\d{5} \d{5} \d{2}|\d{5} \d{7}|\d{4} \d{4}-\d{3})(?!\d)/;
+const SAVINGS = /epargne|saving|saver/;
+/** Scotia puts the account's name in this heading, BMO next to its number. Anywhere else, the word can be an ad. */
+const NAMED = /^sommaire de votre /;
 
 export function readLedger(pages: readonly Page[]): ParsedStatement[] {
   const sections: Section[] = [];
   let section: Section | null = null;
   let account = '';
+  let savings = false;
   for (const page of pages) {
     const table = ledgerTable(page);
     for (const line of toLines(page)) {
-      if (!table || line.y > table.top) account = ACCOUNT_NUMBER.exec(textOf(line.pieces))?.[1] ?? account;
+      if (table && line.y <= table.top) break;
+      const title = fold(textOf(line.pieces));
+      const number = ACCOUNT_NUMBER.exec(title)?.[1];
+      if (number && number !== account) [account, savings] = [number, false];
+      if ((number || NAMED.test(title)) && SAVINGS.test(title)) savings = true;
     }
     if (!table) continue;
     let row: RawRow | null = null;
@@ -96,7 +105,7 @@ export function readLedger(pages: readonly Page[]): ParsedStatement[] {
       const balance = cells.balance ? amountIn(cells.balance.text) : null;
 
       if (OPENING.test(label)) {
-        section = { bmo: table.bmo, account, opening: balance, closing: null, start: date, last: balance, rows: [] };
+        section = { bmo: table.bmo, account, savings, opening: balance, closing: null, start: date, last: balance, rows: [] };
         sections.push(section);
         row = null;
         continue;
@@ -109,7 +118,7 @@ export function readLedger(pages: readonly Page[]): ParsedStatement[] {
       }
       const cell = cells.out ?? cells.in;
       if (cell) {
-        section ??= sections[sections.push({ bmo: table.bmo, account, opening: null, closing: null, last: null, rows: [] }) - 1]!;
+        section ??= sections[sections.push({ bmo: table.bmo, account, savings, opening: null, closing: null, last: null, rows: [] }) - 1]!;
         const size = Math.abs(amountIn(cell.text)!);
         const cents = cells.out ? -size : size;
         section.last = balance ?? (section.last === null ? null : section.last + cents);
@@ -128,7 +137,7 @@ export function readLedger(pages: readonly Page[]): ParsedStatement[] {
 
   const all = pages.flatMap((page) => toLines(page, 2.2)).map((line) => fold(textOf(line.pieces)));
   const period = ledgerPeriod(all, sections[0]!);
-  return sections.map(({ bmo, account: number, rows, ...printed }) => {
+  return sections.map(({ bmo, account: number, savings: saved, rows, ...printed }) => {
     const lines = rows.map((row): ParsedLine => {
       const [first = '', ...rest] = row.words;
       // Scotia prints the operation above the merchant, BMO before a comma.
@@ -140,7 +149,7 @@ export function readLedger(pages: readonly Page[]): ParsedStatement[] {
     return {
       // The layout alone decides: the bank's name may only be in its logo, or in someone's purchase.
       bank: bmo ? 'bmo' : 'scotia',
-      type: 'chequing',
+      type: saved ? 'savings' : 'chequing',
       ...(number && { last4: last4Of(number) }),
       ...period,
       opening: opening ?? (closing ?? 0) - moved,

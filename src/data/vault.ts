@@ -204,13 +204,16 @@ export class Vault {
     const { raw } = await this.checkPin(pin);
     if (!raw) return 'wrong-pin';
     const salt = randomBytes(32);
+    let unused: { credentialId: Bytes } | undefined;
     try {
       const created = await this.deps.passkeys.create(salt);
+      unused = created;
       // Some phones only answer at the next sign-in, not when the passkey is made.
       const secret = created.secret ?? (await this.deps.passkeys.get(created.credentialId, salt));
       if (!secret) return 'not-supported';
       const box = await sealBytes(await keyFromSensor(secret), raw, KEY_LABEL);
       await this.deps.db.meta.put({ key: 'fingerprint', credentialId: created.credentialId, salt, ...box });
+      unused = undefined;
       this.set({ fingerprint: true });
       return 'added';
     } catch (error) {
@@ -218,12 +221,21 @@ export class Vault {
       return 'not-supported';
     } finally {
       raw.fill(0);
+      this.forget(unused);
     }
   }
 
   async removeFingerprint(): Promise<void> {
-    await this.deps.db.meta.delete('fingerprint');
+    const { db } = this.deps;
+    const old = await db.row('fingerprint');
+    await db.meta.delete('fingerprint');
+    this.forget(old);
     this.set({ fingerprint: false });
+  }
+
+  /** A passkey nobody uses anymore. Not every phone takes the hint, and one left behind does no harm. */
+  private forget(passkey: { credentialId: Bytes } | undefined): void {
+    if (passkey) this.deps.passkeys.forget(passkey.credentialId).catch(() => {});
   }
 
   // --- Saving ---------------------------------------------------------------
@@ -324,13 +336,16 @@ export class Vault {
       const { puts } = await this.sealAll(key, changes);
       const { db } = this.deps;
       const first = this.state.status === 'new';
-      await db.transaction('rw', db.meta, db.records, async () => {
+      const old = await db.transaction('rw', db.meta, db.records, async () => {
         // A welcome screen can stay open while you set it up in another window. Nothing may be lost to it.
         if (first && (await db.row('pin'))) throw new Error('Set up in another window');
+        const passkey = await db.row('fingerprint');
         await Promise.all([db.meta.clear(), db.records.clear()]);
         await db.meta.bulkPut([pinRow, { key: 'window', id: this.id }]);
         await db.records.bulkPut(puts);
+        return passkey;
       });
+      this.forget(old);
       this.key = key;
       this.set({ status: 'open', data: applyChanges(emptyData(), changes), fingerprint: false });
     });
@@ -339,9 +354,12 @@ export class Vault {
   erase(): Promise<void> {
     return this.alone(async () => {
       const { db } = this.deps;
-      await db.transaction('rw', db.meta, db.records, async () => {
+      const old = await db.transaction('rw', db.meta, db.records, async () => {
+        const passkey = await db.row('fingerprint');
         await Promise.all([db.meta.clear(), db.records.clear()]);
+        return passkey;
       });
+      this.forget(old);
       this.key = null;
       this.set({ status: 'new', data: null, fingerprint: false });
     });

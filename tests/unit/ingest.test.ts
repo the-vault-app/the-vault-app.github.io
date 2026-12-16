@@ -52,6 +52,16 @@ describe('accounts', () => {
     expect(data.account.get('chq')).toMatchObject({ balance: 70000, balanceDate: '2030-12-10', balanceFrom: 'you', last4: '2233' });
   });
 
+  test('the account number decides, even when the kind of account was read differently before', () => {
+    const { data } = importInto(world(put('account', account({ last4: '2233' }))), statement([], { type: 'savings' }));
+    expect([...data.account.values()]).toMatchObject([{ id: 'chq', type: 'chequing' }]);
+  });
+
+  test('a savings statement never takes over your chequing account', () => {
+    const { data } = importInto(world(put('account', account())), statement([], { type: 'savings' }));
+    expect([...data.account.values()].map(({ type }) => type)).toEqual(['chequing', 'savings']);
+  });
+
   test('another account number is another account', () => {
     const { data } = importInto(world(put('account', account({ last4: '9999' }))), statement([]));
     expect(data.account.size).toBe(2);

@@ -7,9 +7,11 @@ const t = words.en;
 async function sensor(page: Page, { prf = true } = {}) {
   const phone = await page.context().newCDPSession(page);
   await phone.send('WebAuthn.enable', { enableUI: false });
-  await phone.send('WebAuthn.addVirtualAuthenticator', {
+  const { authenticatorId } = await phone.send('WebAuthn.addVirtualAuthenticator', {
     options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, hasPrf: prf, automaticPresenceSimulation: true, isUserVerified: true },
   });
+  /** How many passkeys the phone keeps. */
+  return async () => (await phone.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length;
 }
 
 test('the first start offers it, then it opens the app by itself', async ({ page }) => {
@@ -49,7 +51,7 @@ test('the first start offers it, then it opens the app by itself', async ({ page
 });
 
 test('turned on and off in Settings', async ({ page }) => {
-  await sensor(page);
+  const kept = await sensor(page);
   await openSample(page);
   const { settings, said, closed, weekly, tab } = hands(page, t);
   const toggle = page.getByRole('switch', { name: t.settings.fingerprint });
@@ -61,6 +63,7 @@ test('turned on and off in Settings', async ({ page }) => {
   await said(t.fingerprint.added);
   await closed();
   await expect(toggle).toBeChecked();
+  expect(await kept()).toBe(1);
   await page.reload();
   await expect(page.locator('.tabs')).toBeVisible();
   await tab('home');
@@ -81,6 +84,7 @@ test('turned on and off in Settings', async ({ page }) => {
   await toggle.click();
   await said(t.fingerprint.removed);
   await expect(toggle).not.toBeChecked();
+  await expect.poll(kept).toBe(0);
   await page.reload();
   await expect(page.getByRole('heading', { name: t.pin.enter })).toBeVisible();
   await expect(page.getByRole('button', { name: t.pin.fingerprint })).toHaveCount(0);

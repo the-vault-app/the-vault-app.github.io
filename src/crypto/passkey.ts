@@ -1,10 +1,12 @@
-import { type Bytes, randomBytes } from './bytes';
+import { type Bytes, randomBytes, toBase64 } from './bytes';
 
 /** The phone's fingerprint, used to get a secret that only this phone can give back. */
 export interface Passkeys {
   supported(): Promise<boolean>;
   create(salt: Bytes): Promise<{ credentialId: Bytes; secret: Bytes | null }>;
   get(credentialId: Bytes, salt: Bytes): Promise<Bytes | null>;
+  /** Tells the phone this one is no longer needed, so it can take it off its list. */
+  forget(credentialId: Bytes): Promise<void>;
 }
 
 const asBytes = (value: BufferSource | undefined): Bytes | null => {
@@ -50,5 +52,10 @@ export const devicePasskeys: Passkeys = {
       },
     })) as PublicKeyCredential | null;
     return credential && secretOf(credential);
+  },
+
+  async forget(credentialId) {
+    const id = toBase64(credentialId).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+    await PublicKeyCredential.signalUnknownCredential?.({ rpId: location.hostname, credentialId: id });
   },
 };

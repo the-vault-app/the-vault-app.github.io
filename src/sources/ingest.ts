@@ -49,9 +49,9 @@ export interface StatementReview {
 
 const bankKey = (line: ParsedLine): string => `${line.date}|${line.cents}|${fold(`${line.type} ${line.text}`)}`;
 
-function findAccount(statement: ParsedStatement, accounts: Iterable<Account>): Account | undefined {
-  const same = [...accounts].filter((a) => !a.closed && a.bank === statement.bank && a.type === statement.type);
-  return (statement.last4 && same.find((a) => a.last4 === statement.last4)) || same.find((a) => !a.last4 || !statement.last4);
+function findAccount({ bank, type, last4 }: ParsedStatement, accounts: Iterable<Account>): Account | undefined {
+  const open = [...accounts].filter((a) => !a.closed && a.bank === bank && (a.type === 'card') === (type === 'card'));
+  return (last4 && open.find((a) => a.last4 === last4)) || open.find((a) => a.type === type && (!a.last4 || !last4));
 }
 
 type Fits = (tx: Transaction, line: ParsedLine) => boolean;

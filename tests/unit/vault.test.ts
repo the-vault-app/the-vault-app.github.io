@@ -19,6 +19,7 @@ const sensor = (secret: Bytes | null = new Uint8Array(32).fill(9), atCreation = 
   supported: async () => true,
   create: async () => ({ credentialId: new Uint8Array([1, 2, 3]), secret: atCreation ? secret : null }),
   get: async () => secret,
+  forget: async () => {},
 });
 const load = async (name: string, extra: Partial<ConstructorParameters<typeof Vault>[0]> = {}) => {
   const vault = new Vault({ db: new VaultDB(name), kdf, now: () => clock, passkeys: sensor(), ...extra });
@@ -167,6 +168,53 @@ test('a fingerprint can be removed, and a foreign one opens nothing', async () =
   expect(stranger.getState().status).toBe('locked');
   await vault.removeFingerprint();
   expect((await load(name)).getState().fingerprint).toBe(false);
+});
+
+test('the phone is told when a passkey is no longer needed', async () => {
+  const forgotten: Bytes[] = [];
+  const passkeys = { ...sensor(), forget: async (id: Bytes) => void forgotten.push(id) };
+  const vault = await load(freshName(), { passkeys });
+  await vault.create('135790', [put('rule', rule('r1', 'epicerie test'))]);
+  const backup = await vault.readBackup(await vault.exportBackup('my backup words'), 'my backup words');
+  const add = async (pin: string) => {
+    forgotten.length = 0;
+    expect(await vault.addFingerprint(pin)).toBe('added');
+    expect(forgotten).toEqual([]);
+  };
+  const id = new Uint8Array([1, 2, 3]);
+
+  await add('135790');
+  await vault.removeFingerprint();
+  expect(forgotten).toEqual([id]);
+  await add('135790');
+  await vault.restore(backup, '246802');
+  expect(forgotten).toEqual([id]);
+  await add('246802');
+  await vault.restore(backup);
+  expect(forgotten).toEqual([]);
+  await vault.erase();
+  expect(forgotten).toEqual([id]);
+});
+
+test('a passkey that turns out to be no use doesn’t stay on the phone', async () => {
+  const forgotten: Bytes[] = [];
+  const forget = async (id: Bytes) => void forgotten.push(id);
+  const cancelled = async () => Promise.reject(new DOMException('closed', 'NotAllowedError'));
+  for (const passkeys of [{ ...sensor(null), forget }, { ...sensor(undefined, false), get: cancelled, forget }]) {
+    forgotten.length = 0;
+    const vault = await load(freshName(), { passkeys });
+    await vault.create('135790', []);
+    expect(['not-supported', 'cancelled']).toContain(await vault.addFingerprint('135790'));
+    expect(forgotten).toEqual([new Uint8Array([1, 2, 3])]);
+  }
+});
+
+test('a phone that doesn’t take that hint still turns it off', async () => {
+  const vault = await load(freshName(), { passkeys: { ...sensor(), forget: async () => { throw new TypeError('no idea'); } } });
+  await vault.create('135790', []);
+  await vault.addFingerprint('135790');
+  await vault.removeFingerprint();
+  expect(vault.getState().fingerprint).toBe(false);
 });
 
 test('quick changes to the same record land in order', async () => {

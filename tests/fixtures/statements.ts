@@ -77,11 +77,13 @@ export interface Ledger {
   unnamed?: boolean;
   /** Balances below zero are printed without their minus sign. */
   unsigned?: boolean;
+  /** What the bank calls this kind of account. */
+  plan?: string;
 }
 
 const total = (rows: Row[]) => rows.reduce((sum, row) => sum + row.cents, 0);
 
-export async function scotiaChequing({ lang, from, to, number, opening, rows, printedClosing, unnamed, unsigned }: Ledger): Promise<Uint8Array> {
+export async function scotiaChequing({ lang, from, to, number, opening, rows, printedClosing, unnamed, unsigned, plan = 'forfait Étoile' }: Ledger): Promise<Uint8Array> {
   const isFr = lang === 'fr';
   const amount = isFr ? fr : en;
   const closing = printedClosing ?? opening + total(rows);
@@ -101,8 +103,12 @@ export async function scotiaChequing({ lang, from, to, number, opening, rows, pr
   if (!unnamed) cover.text(454.8, 567.1, isFr ? 'www.banquescotia.com' : 'www.scotiabank.com', 10);
   cover.text(454.8, 222, isFr ? 'Offre du mois : 250,00 $' : 'Offer of the month: $250.00', 10);
 
+  // An ad: it says nothing about this account.
+  cover.text(454.8, 208, isFr ? 'Ouvrez un compte d’épargne !' : 'Open a savings account!', 8);
+
   let sheet = book.sheet();
   let y = 520;
+  if (isFr) sheet.text(73, 660, `Sommaire de votre ${plan}`, 12);
   sheet.text(73, 640, isFr ? "Voici l'état de votre compte" : "Here's what happened in your account", 12);
   const summary: [string, number][] = isFr
     ? [
@@ -267,7 +273,7 @@ export async function scotiaVisa({ lang, from, to, last4, opening, rows, due, mi
   return book.bytes();
 }
 
-export async function bmoChequing({ lang, to, from, number, opening, rows, unnamed, unsigned }: Ledger): Promise<Uint8Array> {
+export async function bmoChequing({ lang, to, from, number, opening, rows, unnamed, unsigned, plan }: Ledger): Promise<Uint8Array> {
   const isFr = lang === 'fr';
   const amount = isFr ? fr : en;
   const shown = (cents: number) => (cents < 0 && !unsigned ? '-' : '') + amount(cents);
@@ -278,7 +284,7 @@ export async function bmoChequing({ lang, to, from, number, opening, rows, unnam
   sheet.text(40, 735, isFr ? `Pour la période terminée le ${d} ${MONTHS.frLong[m - 1]} ${y0}` : `For the period ending ${MONTHS.enLong[m - 1]} ${String(d).padStart(2, '0')}, ${y0}`);
   sheet.text(40, 700, 'ALEX EXEMPLE');
   if (!unnamed) sheet.text(380, 700, 'bmo.com');
-  sheet.text(40, 640, isFr ? `Compte de chèques principal no ${number}` : `Primary Chequing Account # ${number}`, 11);
+  sheet.text(40, 640, `${plan ?? (isFr ? 'Compte de chèques principal' : 'Primary Chequing Account')} ${isFr ? 'no' : '#'} ${number}`, 11);
   let y = 600;
   if (isFr) {
     sheet.right(400, y + 10, 'Montants déduits', 8);

@@ -199,3 +199,23 @@ describe('files that are not statements', () => {
     expect(await reason(new TextEncoder().encode('not a pdf at all'))).toBe('not-a-pdf');
   });
 });
+
+describe('a savings account', () => {
+  const month = { year: 2030, from: [1, 10, 2030] as [number, number, number], to: [31, 10, 2030] as [number, number, number], opening: 250000, rows: [{ date: [15, 10] as [number, number], type: 'Dépôt', text: 'Virement', cents: 10000 }] };
+
+  test('is told apart by the name the bank gives it', async () => {
+    const [scotia] = await readPdf(await scotiaChequing({ ...month, lang: 'fr', number: '000000001111', plan: 'compte Épargne Étoile' }));
+    expect(scotia).toMatchObject({ bank: 'scotia', type: 'savings', closing: 260000, offBy: 0 });
+    const [french] = await readPdf(await bmoChequing({ ...month, lang: 'fr', number: '0000 1111-222', plan: "Compte d'épargne Étoile" }));
+    expect(french).toMatchObject({ bank: 'bmo', type: 'savings', closing: 260000, offBy: 0 });
+    const [english] = await readPdf(await bmoChequing({ ...month, lang: 'en', number: '0000 1111-222', plan: 'Star Savings Account' }));
+    expect(english).toMatchObject({ bank: 'bmo', type: 'savings', closing: 260000, offBy: 0 });
+  });
+
+  test('an ad for one changes nothing', async () => {
+    for (const lang of ['fr', 'en'] as const) {
+      const [statement] = await readPdf(await scotiaChequing({ ...month, lang, number: '000000001111' }));
+      expect(statement).toMatchObject({ type: 'chequing' });
+    }
+  });
+});
