@@ -1,7 +1,7 @@
 import type { Account, Id, Recurring, Settings, Transaction, VaultData } from '../data/model';
 import { type Accrued, balanceOf, type CardState, followCard, followLoan, isAfterBalance, ownTransfers, walletState } from './balances';
 import { type BudgetStatus, budgetStatus } from './budgets';
-import { addDays, diffDays, type ISODate, maxDate, weekEndOf, weekStartOf } from './dates';
+import { addDays, diffDays, type ISODate, maxDate, minDate, weekEndOf, weekStartOf } from './dates';
 import { interestFor, minimumOf, payOff, type Payoff } from './debt';
 import { isOperation } from './merchants';
 import { type Cents, sum } from './money';
@@ -75,6 +75,12 @@ export interface Summary {
   unproven: Unproven[];
   /** This week's bills and the ones after, by date, until the plan ends. Older ones only when they still have to be paid. */
   bills: Bill[];
+  /** Every date of every bill between two days, both included, and what happened to it. */
+  billsBetween: (from: ISODate, to: ISODate) => Bill[];
+  /** Pay that is still to come. */
+  paydays: DatedMoney[];
+  /** The first day anything is known about. */
+  since: ISODate;
   repeats: RepeatView[];
   /** The highest rate first. */
   debts: DebtView[];
@@ -99,6 +105,7 @@ export interface Summary {
 const LEAST_WEEKS = 4;
 const PAY_WEEKS = 12;
 const FAR = 104 * 7;
+const byDue = (a: Bill, b: Bill) => (a.due < b.due ? -1 : a.due > b.due ? 1 : b.cents - a.cents);
 const newestFirst = (a: Transaction, b: Transaction) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt);
 const out = (txs: readonly Transaction[]): Cents => -sum(txs.map((tx) => tx.cents));
 
@@ -127,6 +134,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
 
   // Bills whose day has passed count as paid, until a statement or a new balance says otherwise.
   const oldest = accounts.reduce((date, { balanceDate }) => (balanceDate < date ? balanceDate : date), weekStart);
+  const followedFrom = addDays(oldest, -LATE_DAYS);
   const passed: Bill[] = [];
   const assumed: Transaction[] = [];
   const unproven: Unproven[] = [];
@@ -158,7 +166,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       source: 'statement',
       createdAt: 0,
     });
-  for (const bill of repeats.flatMap((repeat) => past(repeat, addDays(oldest, -LATE_DAYS))).sort((a, b) => (a.due < b.due ? -1 : 1))) {
+  for (const bill of repeats.flatMap((repeat) => past(repeat, followedFrom)).sort((a, b) => (a.due < b.due ? -1 : 1))) {
     const { repeat, due, status } = bill;
     const payer = payerOf(repeat);
     const debt = repeat.debtId ? accountOf.get(repeat.debtId) : undefined;
@@ -304,6 +312,14 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       .filter(({ due }) => !paidOn(repeat, due))
       .map(({ due }) => ({ repeat, due, cents: amountOf(repeat) }));
   });
+  const billsBetween = (from: ISODate, to: ISODate): Bill[] => {
+    const within = ({ due }: { due: ISODate }) => from <= due && due <= to;
+    // What was really paid also shows for the time before you confirmed the bill.
+    const proven = matches.filter(within).map(({ repeatId, due, tx }): Bill => ({ repeat: data.recurring.get(repeatId)!, due, cents: -tx.cents, status: 'paid', tx }));
+    const before = repeats.flatMap((repeat) => past(repeat, from, minDate(to, addDays(followedFrom, -1))));
+    const ahead = upcoming.map((bill): Bill => ({ ...bill, status: 'due' }));
+    return [...proven, ...[...before, ...passed].filter(({ status }) => status !== 'paid'), ...ahead].filter(within).sort(byDue);
+  };
   const toPay: DatedMoney[] = [...late, ...upcoming].map(({ due, cents }) => ({ date: due, cents }));
 
   let cap: Cents | null = null;
@@ -371,7 +387,10 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     bills: [
       ...passed.filter(({ due, status }) => due >= weekStart || status === 'late'),
       ...upcoming.filter(({ due }) => due <= until).map((bill): Bill => ({ ...bill, status: 'due' })),
-    ].sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : b.cents - a.cents)),
+    ].sort(byDue),
+    billsBetween,
+    paydays: coming,
+    since: [...txs.map(({ date }) => date), ...batches.map(({ from }) => from)].reduce(minDate, today),
     repeats: repeats
       .map((repeat): RepeatView => {
         const lastPaid = matchesOf.get(repeat.id)!.map(({ tx }) => tx).sort(newestFirst)[0] ?? null;
