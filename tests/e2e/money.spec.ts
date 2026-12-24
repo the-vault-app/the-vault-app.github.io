@@ -126,7 +126,7 @@ test('add an account, rename it, keep it out of the number, delete it', async ({
 
 test('a loan: only its payment counts, the debt goes down on its own', async ({ page }) => {
   const t = await openSample(page);
-  const { settings, button, closed, row, tab, weekly } = hands(page, t);
+  const { settings, button, closed, row, tab, bills, weekly } = hands(page, t);
   await settings(t.settings.addLoan);
   await page.getByLabel(t.account.loanName).fill('Sofa loan');
   await page.getByLabel(t.account.owed).fill('5000');
@@ -136,7 +136,7 @@ test('a loan: only its payment counts, the debt goes down on its own', async ({ 
   await button(t.go.save).click();
   await closed();
   await expect(row('Sofa loan')).toContainText('$5,000.00');
-  await tab('repeats');
+  await bills('list');
   await expect(row('Sofa loan')).toContainText('$120.00');
   await expect(row('Sofa loan')).toContainText('Next on Nov 30');
   await tab('home');

@@ -7,7 +7,7 @@ import type { OwnIcon } from '../ui/icons';
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-CA')} ${n === 1 ? one : many}`;
 
 export const en = {
-  tabs: { main: 'Main menu', home: 'Home', activity: 'Activity', add: 'Add a purchase', budgets: 'Budgets', repeats: 'Repeats' },
+  tabs: { main: 'Main menu', home: 'Home', activity: 'Activity', add: 'Add a purchase', budgets: 'Budgets', bills: 'Bills' },
 
   go: {
     save: 'Save',
@@ -334,8 +334,43 @@ export const en = {
     allSet: 'Every category has a budget.',
   },
 
+  bills: {
+    title: 'Bills',
+    show: 'Show bills as',
+    calendar: 'Calendar',
+    list: 'List',
+    weekdays: ['S', 'M', 'T', 'W', 'T', 'F', 'S'],
+    before: 'Month before',
+    after: 'Month after',
+    thisMonth: 'This month',
+    coming: 'Still to come',
+    paid: 'Already paid',
+    soFar: 'Up to today',
+    none: 'No bills this month.',
+    inDays: (n: number, day?: string) => `in ${n} days${day ? `, ${day}` : ''}`,
+    paidOn: (day: string) => `Paid ${day}`,
+    assumed: 'Should have gone out',
+    late: 'Not out yet',
+    missing: 'Not on your statement',
+    looks: { short: 'not enough money', due: 'still to come', paid: 'paid', passed: 'should have gone out', missing: 'not on your statement' },
+    assumedText: 'Its day has passed, so it counts as paid. Your next statement will tell.',
+    lateText: 'You said it isn’t out yet, so it’s still set aside.',
+    missingText: 'Your statement covers that day and it isn’t there, so it counts for nothing.',
+    planned: 'On the old debt',
+    toBank: 'To pay the bank',
+    lastPaid: 'Last paid',
+    seePayment: 'See the payment',
+    already: 'I already paid it',
+    change: 'Change this bill',
+    howMuch: 'How much',
+    when: 'When',
+    inBalance: 'Is it already gone from the balance you typed?',
+    inBalanceYes: 'Yes, gone',
+    inBalanceNo: 'Not yet',
+    counted: 'Counted as paid',
+  },
+
   repeats: {
-    title: 'Repeats',
     total: 'Your bills cost',
     aYear: (money: string) => `${money} a year`,
     yearUnit: 'a year',

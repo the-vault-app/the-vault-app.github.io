@@ -21,6 +21,7 @@ export type SheetRequest =
   | { sheet: 'plan'; mode?: 'savings' | 'pay' }
   | { sheet: 'tx'; id: Id }
   | { sheet: 'budget'; categoryId?: Id }
+  | { sheet: 'bill'; id: Id; due: ISODate }
   | { sheet: 'repeat'; id?: Id; found?: RepeatSuggestion; draft?: Partial<RepeatDraft> }
   | { sheet: 'card'; id: Id }
   | { sheet: 'account'; id?: Id }

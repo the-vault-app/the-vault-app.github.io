@@ -2,12 +2,12 @@ import { expect, hands, openSample, test } from './app';
 
 test('finds what repeats, and you have the last word', async ({ page }) => {
   const t = await openSample(page);
-  const { tab, said, undo, weekly } = hands(page, t);
+  const { tab, bills, said, undo, weekly } = hands(page, t);
   const found = page.locator('.found');
   const gym = found.filter({ hasText: 'Gym Zed' });
   const music = found.filter({ hasText: 'Musique Zed' });
   await expect(weekly).toHaveText('$72');
-  await tab('repeats');
+  await bills('list');
   await expect(gym).toContainText('$45.99');
   await expect(gym).toContainText(t.cadence.monthly);
   // Groceries come back every week too, but they're no bill.
@@ -33,8 +33,8 @@ test('finds what repeats, and you have the last word', async ({ page }) => {
 
 test('add a bill by hand, change it, stop it', async ({ page }) => {
   const t = await openSample(page);
-  const { tab, row, button, closed } = hands(page, t);
-  await tab('repeats');
+  const { bills, row, button, closed } = hands(page, t);
+  await bills('list');
   await page.getByRole('button', { name: t.repeats.add }).click();
   await button(t.go.save).click();
   await expect(page.getByText(t.repeats.needName)).toBeVisible();
@@ -64,8 +64,8 @@ test('add a bill by hand, change it, stop it', async ({ page }) => {
 
 test('a suggestion can be corrected before it counts', async ({ page }) => {
   const t = await openSample(page);
-  const { tab, button, closed } = hands(page, t);
-  await tab('repeats');
+  const { bills, button, closed } = hands(page, t);
+  await bills('list');
   await page.locator('.found .row').filter({ hasText: 'Gym Zed' }).click();
   await page.getByLabel(t.repeats.amount).fill('52');
   await page.getByLabel(t.repeats.often).selectOption('biweekly');
@@ -91,10 +91,10 @@ test('a purchase can become a bill', async ({ page }) => {
 });
 
 test('the next bill is on the home screen', async ({ page }) => {
-  const t = await openSample(page);
+  await openSample(page);
   const tile = page.locator('.stat').nth(1);
   await expect(tile).toContainText('$118.75');
   await expect(tile).toContainText('Prêt Zed, Friday');
   await tile.click();
-  await expect(page.getByRole('heading', { name: t.repeats.title })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'November 2030' })).toBeVisible();
 });

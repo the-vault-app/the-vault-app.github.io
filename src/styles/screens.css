@@ -814,6 +814,143 @@ ul.nested {
   display: grid;
 }
 
+/* --- Bills --------------------------------------------------------------------------------------------- */
+
+.cal {
+  padding: 12px 10px 14px;
+}
+
+.cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.cal-head h2 {
+  font-size: 1.0625rem;
+  letter-spacing: -0.2px;
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.cal-name {
+  padding-bottom: 6px;
+  color: var(--mute);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.cal-day {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 2px;
+  min-height: 52px;
+  padding: 6px 0 4px;
+  border-radius: 14px;
+  font-size: 0.9375rem;
+  font-weight: 550;
+  transition: background-color 0.2s, box-shadow 0.2s, transform 0.35s var(--bounce);
+}
+
+button.cal-day:active {
+  transform: scale(0.94);
+  transition-duration: 0.08s;
+}
+
+.cal-day b {
+  font-weight: inherit;
+}
+
+.cal-day.off {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+.cal-day.now b {
+  display: grid;
+  place-items: center;
+  min-width: 1.625rem;
+  height: 1.625rem;
+  margin: -3px 0;
+  border-radius: 50%;
+  color: #2a1a02;
+  background: linear-gradient(160deg, #f8e2a4, #d7a23c);
+}
+
+.cal-sum {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  color: var(--mute);
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+  white-space: nowrap;
+}
+
+.cal-day.due {
+  background: color-mix(in srgb, var(--gold) 17%, transparent);
+}
+
+.cal-day.due .cal-sum,
+.cal-sum.pay {
+  color: var(--gold-text);
+}
+
+.cal-day.short {
+  background: color-mix(in srgb, var(--red) 24%, transparent);
+}
+
+.cal-day.short .cal-sum:not(.pay) {
+  color: var(--red-text);
+}
+
+.cal-day.missing .cal-sum:not(.pay),
+.crossed {
+  text-decoration: line-through;
+}
+
+.cal-day.on {
+  box-shadow: inset 0 0 0 1.5px var(--gold);
+}
+
+.cal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 10px 8px 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+  font-size: 0.875rem;
+}
+
+.cal-foot b {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.cal-foot .gold {
+  color: var(--gold-text);
+}
+
+.bill-head {
+  display: grid;
+  gap: 2px;
+  margin: 0 6px;
+}
+
+.bill-head .mid {
+  margin: 0;
+}
+
 /* --- Repeats, categories, settings ------------------------------------------------------------------ */
 
 .found {
@@ -825,6 +962,10 @@ ul.nested {
   grid-template-columns: repeat(2, 1fr);
   gap: 10px;
   padding: 4px 16px 0;
+}
+
+.choice.bare {
+  padding: 0;
 }
 
 .icons {

@@ -113,7 +113,7 @@ function NextBill() {
   const bill = due ?? (later?.next ? { repeat: later.repeat, cents: later.cents, due: later.next } : undefined);
   const amount = bill && (bill.cents % 100 ? money(bill.cents) : dollars(bill.cents));
   return (
-    <button type="button" className="tile stat" onClick={() => (bill ? go('repeats') : open({ sheet: 'repeat' }))}>
+    <button type="button" className="tile stat" onClick={() => (bill ? go('bills') : open({ sheet: 'repeat' }))}>
       <span className="mute small">{t.home.nextBill}</span>
       <span className={cx('mid', amount && amount.length > 7 && 'long')}>{amount ?? '–'}</span>
       <span className={cx('mute small', bill && 'cut')}>{bill ? t.home.billOn(repeatName(bill.repeat, data, t), near(bill.due, today)) : t.home.addBill}</span>

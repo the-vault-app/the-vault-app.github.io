@@ -13,7 +13,7 @@ const stop = (text: string) => (text.endsWith('.') ? text : `${text}.`);
 const SHORT: Record<string, string> = { 'Compte chèques': 'Chèques', 'Carte de crédit': 'Carte' };
 
 export const fr: Words = {
-  tabs: { main: 'Menu principal', home: 'Accueil', activity: 'Activité', add: 'Ajouter un achat', budgets: 'Budgets', repeats: 'Récurrents' },
+  tabs: { main: 'Menu principal', home: 'Accueil', activity: 'Activité', add: 'Ajouter un achat', budgets: 'Budgets', bills: 'Factures' },
 
   go: {
     save: 'Enregistrer',
@@ -340,8 +340,43 @@ export const fr: Words = {
     allSet: 'Chaque catégorie a son budget.',
   },
 
+  bills: {
+    title: 'Factures',
+    show: 'Voir les factures en',
+    calendar: 'Calendrier',
+    list: 'Liste',
+    weekdays: ['D', 'L', 'M', 'M', 'J', 'V', 'S'],
+    before: 'Mois d’avant',
+    after: 'Mois d’après',
+    thisMonth: 'Ce mois-ci',
+    coming: 'Encore à venir',
+    paid: 'Déjà payées',
+    soFar: 'Jusqu’à aujourd’hui',
+    none: 'Aucune facture ce mois-ci.',
+    inDays: (n, day) => `dans ${n} jours${day ? `, ${day.toLowerCase()}` : ''}`,
+    paidOn: (day) => `Payée ${day}`,
+    assumed: 'Devrait être passée',
+    late: 'Pas encore passée',
+    missing: 'Pas sur ton relevé',
+    looks: { short: 'pas assez d’argent', due: 'encore à venir', paid: 'payée', passed: 'devrait être passée', missing: 'pas sur ton relevé' },
+    assumedText: 'Son jour est passé, alors elle compte comme payée. Ton prochain relevé le dira.',
+    lateText: 'Tu as dit qu’elle n’est pas encore passée, alors elle reste mise de côté.',
+    missingText: 'Ton relevé couvre ce jour et elle n’y est pas, alors elle ne compte pour rien.',
+    planned: 'Sur la vieille dette',
+    toBank: 'À payer à la banque',
+    lastPaid: 'Dernier paiement',
+    seePayment: 'Voir le paiement',
+    already: 'Je l’ai déjà payée',
+    change: 'Changer cette facture',
+    howMuch: 'Combien',
+    when: 'Quand',
+    inBalance: 'Est-ce déjà sorti du solde que tu as entré?',
+    inBalanceYes: 'Oui, sorti',
+    inBalanceNo: 'Pas encore',
+    counted: 'Comptée comme payée',
+  },
+
   repeats: {
-    title: 'Récurrents',
     total: 'Tes factures coûtent',
     aYear: (money) => `${money} par an`,
     yearUnit: 'par an',

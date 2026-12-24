@@ -1,4 +1,4 @@
-import { Plus, Repeat2 } from 'lucide-react';
+import { Repeat2 } from 'lucide-react';
 import { useState } from 'react';
 import { useApp } from '../app/context';
 import { useLang } from '../app/lang';
@@ -9,13 +9,14 @@ import type { RepeatSuggestion } from '../core/repeats';
 import { type Cadence, CADENCES, nextOccurrence } from '../core/schedule';
 import { addRepeat, confirmRepeat, dismissRepeat, editRepeat, planCardPayment, type RepeatDraft, stopRepeat } from '../data/actions';
 import type { Account, Id } from '../data/model';
-import { Button, CountUp, Disc, Empty, IconButton, Row, Section, Tile } from '../ui/bits';
+import { Button, CountUp, Disc, Empty, Row, Section, Tile } from '../ui/bits';
 import { categoryIds } from '../ui/CategoryGrid';
 import { DateField, Fields, MoneyField, SelectField, TextField } from '../ui/fields';
 import { ACCOUNT_ICONS, iconOf } from '../ui/icons';
 import { Sheet, useClose } from '../ui/Sheet';
 
-export function Repeats() {
+/** Everything that repeats, with what it costs a year, and what the app thinks repeats too. */
+export function RepeatList() {
   const { data, summary, today, open, act, now } = useApp();
   const { t, money, dollars, near } = useLang();
   const { repeats, suggestions } = summary;
@@ -23,10 +24,6 @@ export function Repeats() {
 
   return (
     <>
-      <header className="top">
-        <h1>{t.repeats.title}</h1>
-        <IconButton icon={Plus} label={t.repeats.add} onClick={() => open({ sheet: 'repeat' })} />
-      </header>
       {repeats.length > 0 && (
         <Tile className="stat">
           <p className="mute small">{t.repeats.total}</p>

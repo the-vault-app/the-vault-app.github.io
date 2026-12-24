@@ -41,14 +41,14 @@ test('the first start ends on the weekly number', async ({ page }) => {
   await expect(page.locator('.result .sr')).toHaveText('$150 a week');
   await page.getByRole('button', { name: t.setup.finish }).click();
 
-  const { weekly, settings, row, tab } = hands(page, t);
+  const { weekly, settings, row, bills } = hands(page, t);
   await expect(weekly).toHaveText('$150');
   await expect(page.locator('.stat').nth(1)).toContainText('$90');
   await settings();
   await expect(row('Scotia chequing')).toContainText('$1,840.25');
   await expect(row('Scotia credit card')).toContainText('$1,250.00');
   await expect(row('Wealthsimple TFSA')).toContainText('$2,500.00');
-  await tab('repeats');
+  await bills('list');
   await expect(row('Payment for Scotia credit card')).toContainText('$90.00');
 });
 

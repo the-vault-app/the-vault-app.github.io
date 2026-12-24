@@ -100,10 +100,15 @@ export async function openSample(page: Page, options: Start & { records?: Change
 /** The moves you make all the time. */
 export function hands(page: Page, t: typeof en) {
   const sheet = () => page.locator('dialog[open]').last();
-  const tab = (name: 'home' | 'activity' | 'budgets' | 'repeats') => page.getByRole('navigation').getByRole('button', { name: t.tabs[name], exact: true }).click();
+  const tab = (name: 'home' | 'activity' | 'budgets' | 'bills') => page.getByRole('navigation').getByRole('button', { name: t.tabs[name], exact: true }).click();
   return {
     sheet,
     tab,
+    /** The other ways to look at your bills. */
+    async bills(view: 'calendar' | 'list') {
+      await tab('bills');
+      await page.getByRole('radio', { name: t.bills[view], exact: true }).click();
+    },
     plus: () => page.getByRole('button', { name: t.tabs.add }).click(),
     row: (text: string | RegExp, inside: Locator = page.locator('main')) => inside.locator('.row').filter({ hasText: text }).first(),
     async settings(row?: string) {

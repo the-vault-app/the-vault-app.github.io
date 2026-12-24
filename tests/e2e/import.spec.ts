@@ -74,7 +74,7 @@ test('a statement can be taken out again', async ({ page }) => {
 
 test('the first statements set up the accounts and the card payment', async ({ page }) => {
   const t = await openEmpty(page);
-  const { settings, sheet, button, closed, tab, row } = hands(page, t);
+  const { settings, sheet, button, closed, bills, row } = hands(page, t);
   const card = scotiaVisa({
     lang: 'fr', from: [5, 10, 2030], to: [4, 11, 2030], last4: '2222', opening: 94000, due: [26, 11, 2030], minimum: 5120, limit: 400000, rate: '19,99',
     rows: [
@@ -93,7 +93,7 @@ test('the first statements set up the accounts and the card payment', async ({ p
   // 2000 minus 84.50 and two meals.
   await expect(row('Scotia chequing')).toContainText('$1,869.30');
   await expect(row('Scotia credit card')).toContainText('$998.39');
-  await tab('repeats');
+  await bills('list');
   await expect(row('Payment for Scotia credit card')).toContainText('$51.20');
   await expect(row('Payment for Scotia credit card')).toContainText('Next on Nov 26');
 });

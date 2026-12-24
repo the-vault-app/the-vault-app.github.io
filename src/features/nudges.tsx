@@ -159,7 +159,7 @@ function useLook(nudge: Nudge): Look {
       };
     }
     case 'repeats':
-      return { icon: Repeat2, title: t.nudge.repeats(nudge.count), text: t.nudge.repeatsText, buttons: button(t.nudge.repeatsButton, () => go('repeats')) };
+      return { icon: Repeat2, title: t.nudge.repeats(nudge.count), text: t.nudge.repeatsText, buttons: button(t.nudge.repeatsButton, () => go('bills', 'list')) };
     case 'gone': {
       const name = repeatName(nudge.repeat, data, t);
       return {

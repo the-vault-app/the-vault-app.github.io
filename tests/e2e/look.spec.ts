@@ -101,10 +101,57 @@ const tooSmall = (page: Page) =>
     });
   });
 
-for (const theme of ['dark', 'light'] as const) {
-  test(`every screen is easy to read and to tap, ${theme}`, async ({ page, context }) => {
+type Stops = (page: Page, t: Awaited<ReturnType<typeof openSample>>, look: (name: string) => Promise<void>) => Promise<void>;
+
+/** In parts, so they can run side by side. */
+const parts: Record<string, Stops> = {
+  'every screen': async (page, t, look) => {
+    const { tab, bills, settings } = hands(page, t);
+    await look('home');
+    for (const name of ['activity', 'budgets', 'bills'] as const) {
+      await tab(name);
+      await look(name);
+    }
+    await bills('list');
+    await look('list of bills');
+    await settings();
+    await look('settings');
+    await settings(t.settings.lockNow);
+    await look('lock');
+  },
+  'every sheet about a payment': async (page, t, look) => {
+    const { tab, plus, close, button } = hands(page, t);
+    await plus();
+    await look('quick add');
+    await close();
+    await page.locator('.hero').click();
+    await page.locator('button.step').click();
+    await look('why');
+    await close();
+    await tab('bills');
+    await page.locator('main .row').first().click();
+    await look('bill');
+    await button(t.bills.already).click();
+    await look('bill paid');
+    await close();
+    await tab('activity');
+    await page.locator('main .row').filter({ hasText: 'Épicerie Zed' }).first().click();
+    await look('purchase');
+  },
+  'every sheet in the settings': async (page, t, look) => {
+    const { settings, close } = hands(page, t);
+    for (const row of [t.settings.plan, t.settings.checkBalances, 'Scotia credit card', t.settings.addLoan, t.settings.makeBackup, t.settings.history]) {
+      await settings(row);
+      await look(row);
+      await close();
+    }
+  },
+};
+
+for (const theme of ['dark', 'light'] as const) for (const [part, stops] of Object.entries(parts)) {
+  test(`${part} is easy to read and to tap, ${theme}`, async ({ page, context }) => {
     const t = await openSample(page, { theme });
-    const { tab, plus, close, settings, sheet } = hands(page, t);
+    const { sheet } = hands(page, t);
     // Colours that are still fading in can't be measured.
     await page.evaluate(() => {
       const still = new CSSStyleSheet();
@@ -134,32 +181,7 @@ for (const theme of ['dark', 'light'] as const) {
       const missed = await tooSmall(page);
       if (missed.length) small[name] = [...new Set(missed)];
     };
-    await look('home');
-    for (const name of ['activity', 'budgets', 'repeats'] as const) {
-      await tab(name);
-      await look(name);
-    }
-    await settings();
-    await look('settings');
-    await tab('home');
-    await plus();
-    await look('quick add');
-    await close();
-    await page.locator('.hero').click();
-    await page.locator('button.step').click();
-    await look('why');
-    await close();
-    for (const row of [t.settings.plan, t.settings.checkBalances, 'Scotia credit card', t.settings.addLoan, t.settings.makeBackup, t.settings.history]) {
-      await settings(row);
-      await look(row);
-      await close();
-    }
-    await tab('activity');
-    await page.locator('main .row').filter({ hasText: 'Épicerie Zed' }).first().click();
-    await look('purchase');
-    await close();
-    await settings(t.settings.lockNow);
-    await look('lock');
+    await stops(page, t, look);
     expect.soft(weak).toEqual({});
     expect.soft(small).toEqual({});
   });

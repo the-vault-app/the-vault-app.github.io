@@ -57,7 +57,7 @@ export function sample(): Change[] {
     ...txs.map((tx) => put('transaction', tx)),
     put('recurring', { ...bill, id: 'zed', name: 'Prêt Zed', merchant: 'pret zed', accountId: 'chq', categoryId: 'debt', cadence: 'biweekly', anchor: '2030-11-22', cents: 11875, min: 11875, max: 11875 }),
     put('recurring', { ...bill, id: 'insurance', name: 'Assurance Bidule', merchant: 'assurance bidule', accountId: 'chq', categoryId: 'car', cadence: 'monthly', anchor: '2030-11-03', day: 3, cents: 9840, min: 9840, max: 9840 }),
-    put('recurring', { ...bill, id: 'pay-card', name: '', merchant: 'card-payment', debtId: 'card', categoryId: 'debt', cadence: 'monthly', anchor: '2030-12-05', day: 5, cents: 9000, min: 9000, max: 9000, from: 'statement' }),
+    put('recurring', { ...bill, id: 'pay-card', name: '', merchant: 'card-payment', debtId: 'card', categoryId: 'debt', cadence: 'monthly', anchor: '2030-12-05', day: 5, cents: 9000, min: 9000, max: 9000, from: 'you' }),
     put('recurring', { ...bill, id: 'pay-loan', name: 'Piano loan', debtId: 'loan', categoryId: 'debt', cadence: 'monthly', anchor: '2030-11-30', day: 31, cents: 8500, min: 8500, max: 8500, from: 'you' }),
     put('budget', { id: 'b-groceries', categoryId: 'groceries', cents: 40000, period: 'month', createdAt: 1 }),
     put('budget', { id: 'b-eating', categoryId: 'eating', cents: 13000, period: 'month', createdAt: 2 }),

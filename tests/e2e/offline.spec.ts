@@ -42,7 +42,7 @@ test('it only ever talks to its own address', async ({ page, context }) => {
   await page.keyboard.type('5');
   await page.locator('.cats').getByRole('button', { name: t.categories.eating }).click();
   await closed();
-  for (const name of ['activity', 'budgets', 'repeats'] as const) await tab(name);
+  for (const name of ['activity', 'budgets', 'bills'] as const) await tab(name);
   await settings(t.settings.lockNow);
   // Once installed, using the app asks for nothing at all, not even from its own address.
   expect(server.asked.slice(before)).toEqual([]);

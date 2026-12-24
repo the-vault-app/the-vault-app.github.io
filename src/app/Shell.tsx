@@ -1,9 +1,10 @@
-import { ChartPie, House, List, type LucideIcon, Plus, Repeat2 } from 'lucide-react';
+import { CalendarDays, ChartPie, House, List, type LucideIcon, Plus } from 'lucide-react';
 import { type ComponentType, useEffect, useLayoutEffect } from 'react';
 import { AccountSheet, LoanSheet } from '../features/accounts';
 import { Activity } from '../features/activity';
 import { BackupSheet } from '../features/backup';
 import { BalancesSheet } from '../features/balances';
+import { Bills, BillSheet } from '../features/bills';
 import { Budgets, BudgetSheet } from '../features/budgets';
 import { CategoriesSheet } from '../features/categories';
 import { EraseSheet } from '../features/erase';
@@ -13,7 +14,7 @@ import { LastsSheet, WhySheet } from '../features/numbers';
 import { ChangePinSheet, FingerprintSheet } from '../features/pin';
 import { PlanSheet } from '../features/plan';
 import { QuickSheet } from '../features/quick';
-import { CardSheet, Repeats, RepeatSheet } from '../features/repeats';
+import { CardSheet, RepeatSheet } from '../features/repeats';
 import { RestoreSheet } from '../features/restore';
 import { Settings } from '../features/settings';
 import { StartSheet } from '../features/start';
@@ -26,7 +27,7 @@ import { useLang } from './lang';
 import { buzz } from './prefs';
 import { go, type Route, useRoute } from './router';
 
-const SCREENS: Record<Route, ComponentType> = { home: Home, activity: Activity, budgets: Budgets, repeats: Repeats, settings: Settings };
+const SCREENS: Record<Route, ComponentType> = { home: Home, activity: Activity, budgets: Budgets, bills: Bills, settings: Settings };
 
 export function Shell() {
   const route = useRoute();
@@ -85,7 +86,7 @@ function Tabs({ route }: { route: Route }) {
         <Plus size={30} strokeWidth={2.1} aria-hidden />
       </button>
       {tab('budgets', ChartPie, t.tabs.budgets)}
-      {tab('repeats', Repeat2, t.tabs.repeats)}
+      {tab('bills', CalendarDays, t.tabs.bills)}
     </nav>
   );
 }
@@ -112,6 +113,8 @@ function AnySheet({ request, onClose }: { request: OpenSheet; onClose: () => voi
       return <TxSheet id={request.id} onClose={onClose} />;
     case 'budget':
       return <BudgetSheet categoryId={request.categoryId} onClose={onClose} />;
+    case 'bill':
+      return <BillSheet id={request.id} due={request.due} onClose={onClose} />;
     case 'repeat':
       return <RepeatSheet id={request.id} found={request.found} draft={request.draft} onClose={onClose} />;
     case 'card':
