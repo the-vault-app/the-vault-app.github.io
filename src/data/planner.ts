@@ -1,9 +1,8 @@
 import { minimumOf } from '../core/debt';
 import { diffDays, type ISODate } from '../core/dates';
 import type { Cents } from '../core/money';
-import { nextOccurrence } from '../core/schedule';
 import { type DebtView, summarize } from '../core/summary';
-import { editRepeat, type Moment, planCardPayment } from './actions';
+import { editRepeat, type Moment, openPayment, planCardPayment } from './actions';
 import { type Account, applyChanges, type Change, type Id, put, type Recurring, type VaultData } from './model';
 
 /** What you're trying out for one debt. Nothing is saved until you say so. */
@@ -34,7 +33,7 @@ export function planDebt(data: VaultData, debtId: Id, { cents, minimum = false, 
   const rate: Change[] = apr !== undefined && apr !== account.apr ? [put('account', { ...account, apr })] : [];
   const bill = billOf(data, debtId);
   if (account.type !== 'card') return [...rate, ...(bill && cents > 0 && cents !== bill.cents ? editRepeat(data, bill.id, { cents }, moment) : [])];
-  const shown = bill && nextOccurrence(bill, moment.today);
+  const shown = bill && openPayment(data, bill, moment.today);
   const due = next ?? shown;
   if (!due) return rate;
   const same = bill && due === shown && (payFrom ?? bill.accountId) === bill.accountId && (minimum ? bill.from === 'statement' : bill.from !== 'statement' && bill.cents === cents);

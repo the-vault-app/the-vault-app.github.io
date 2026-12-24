@@ -1,5 +1,5 @@
 import { isAfterBalance, shrinkGap } from '../core/balances';
-import { addDays, type ISODate, isMonthEnd, maxDate, minDate, weekStartOf } from '../core/dates';
+import { addDays, addMonths, type ISODate, isMonthEnd, maxDate, minDate, weekStartOf } from '../core/dates';
 import { isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
 import { openAccounts, payerIn } from '../core/payments';
@@ -433,6 +433,25 @@ export function addRepeat(data: VaultData, draft: RepeatDraft, moment: Moment): 
   return [put('recurring', repeat), ...dueToday(data, repeat, draft.anchor, moment)];
 }
 
+/** The last date of a bill that is settled from today on: paid already, however early, or out today. */
+const settledOn = (data: VaultData, { id }: Recurring, today: ISODate): ISODate | undefined =>
+  summarize(data, today)
+    .billsBetween(today, addMonths(today, 12))
+    .filter(({ repeat, status }) => repeat.id === id && (status === 'paid' || status === 'assumed'))
+    .at(-1)?.due;
+
+/** The next payment that can still change. */
+export function openPayment(data: VaultData, repeat: Recurring, today: ISODate): ISODate {
+  const done = settledOn(data, repeat, today);
+  return nextOccurrence(repeat, done ? addDays(done, 1) : today);
+}
+
+/** Changes a debt's payment, starting with `next`. What is settled stays the way it was. */
+function changeNext(data: VaultData, old: Recurring, next: Recurring, from: ISODate, today: ISODate): Change[] {
+  const until = minDate(today, addDays(from, -1));
+  return [put('recurring', changeFrom(old, next, maxDate(until, settledOn(data, old, today) ?? until)))];
+}
+
 export function editRepeat(data: VaultData, id: Id, patch: Partial<RepeatDraft>, { today }: Moment): Change[] {
   const old = data.recurring.get(id);
   if (!old) return [];
@@ -446,7 +465,7 @@ export function editRepeat(data: VaultData, id: Id, patch: Partial<RepeatDraft>,
     if (old.from === 'statement') next.from = 'you';
   }
   if (!old.debtId) return [put('recurring', next)];
-  return [put('recurring', changeFrom(old, next, minDate(today, addDays(nextOccurrence(next, patch.anchor ?? today), -1))))];
+  return changeNext(data, old, next, nextOccurrence(next, patch.anchor ?? today), today);
 }
 
 /** Sets aside the monthly payment of a card. The debt itself stays out of the weekly number. */
@@ -468,7 +487,7 @@ export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payF
     debtId: cardId,
     categoryId: 'debt',
     cadence: 'monthly',
-    ...datesOf(planned, 'monthly', today, next),
+    ...datesOf(planned, 'monthly', planned ? openPayment(data, planned, today) : today, next),
     // The bank's minimum is for this date. The ones after it shrink.
     ...(minimum && { anchor: next }),
     cents,
@@ -479,7 +498,7 @@ export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payF
     earlier: undefined,
   };
   if (!planned) return [put('recurring', plan), ...dueToday(data, plan, next, moment)];
-  return [put('recurring', changeFrom(planned, plan, minDate(today, addDays(next, -1))))];
+  return changeNext(data, planned, plan, next, today);
 }
 
 /** One the app found is kept as dismissed, so it isn't suggested again. */

@@ -45,7 +45,7 @@ test('goes from the first month you have to a year ahead', async ({ page }) => {
 
 test('a bill you already paid is not set aside twice', async ({ page }) => {
   const t = await openSample(page);
-  const { tab, bills, sheet, button, closed, said, undo, weekly, row } = hands(page, t);
+  const { tab, bills, sheet, button, close, closed, said, undo, weekly, row } = hands(page, t);
   await expect(weekly).toHaveText('$72');
   await tab('bills');
   await row('Prêt Zed').click();
@@ -60,6 +60,10 @@ test('a bill you already paid is not set aside twice', async ({ page }) => {
   await expect(page.locator('.cal-foot')).toContainText('Still to come $85');
   await bills('list');
   await expect(row('Prêt Zed')).toContainText('Next on Dec 6');
+  await row('Prêt Zed').click();
+  await expect(page.getByLabel(t.repeats.nextDate)).toHaveValue('2030-12-06');
+  await close();
+  await closed();
   // The money left the account, and the bill isn't waiting for it any more.
   await tab('home');
   await expect(weekly).toHaveText('$72');

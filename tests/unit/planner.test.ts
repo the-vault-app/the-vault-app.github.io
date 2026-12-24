@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, test } from 'vitest';
 import { summarize, type Summary } from '../../src/core/summary';
-import { addAccount, planCardPayment } from '../../src/data/actions';
+import { addAccount, editRepeat, payBill, planCardPayment } from '../../src/data/actions';
 import type { VaultData } from '../../src/data/model';
 import { type DebtDraft, paymentRange, paymentStops, planDebt } from '../../src/data/planner';
 import { and, account, FRIDAY, repeat, settings, world } from '../fixtures/world';
@@ -126,6 +126,52 @@ describe('saving a plan', () => {
   test('a payment that does not even cover the interest never ends', () => {
     const data = world(plan, chq(), loan(1000000, { apr: 36.5 }), loanBill(20000));
     expect(debtOf(summarize(after(data, 'loan', { cents: 10000 }), NOV_19), 'loan').payoff!.ends).toBeNull();
+  });
+});
+
+describe('a payment you already made stays the way it was', () => {
+  test('paid early, then a new plan: only the ones after it change', () => {
+    // 600 of old debt and 300 of new purchases. 400 goes out 16 days early.
+    const start = world(plan, chq(), card(90000, { carried: 60000 }), cardBill(40000));
+    const data = and(start, ...payBill(start, { repeatId: 'pay', due: DEC_5, cents: 40000, date: NOV_19, inBalance: false }, at(NOV_19).now));
+    const before = summarize(data, NOV_19);
+    expect(before.money).toMatchObject({ accounts: 460000, newOnCards: 30000 });
+    for (const draft of [{ cents: 6000 }, { cents: 15000 }, { cents: 1000, minimum: true }]) {
+      const summary = summarize(after(data, 'card', draft), NOV_19);
+      expect(summary.money).toEqual(before.money);
+      expect(debtOf(summary, 'card').next!.date).toBe('2031-01-05');
+      expect(summary.bills.map(({ due, status }) => [due, status])).toEqual([[  '2031-01-05', 'due'], ['2031-02-05', 'due']]);
+    }
+  });
+
+  test('out today, then a new plan: today stays', () => {
+    const data = world(plan, chq({ balanceDate: FRIDAY }), card(70000, { balanceDate: FRIDAY }), cardBill(9000));
+    const before = summarize(data, DEC_5);
+    expect(before.money).toMatchObject({ accounts: 491000, owed: 61000 });
+    for (const draft of [{ cents: 3000 }, { cents: 1000, minimum: true }]) {
+      const summary = summarize(and(data, ...planDebt(data, 'card', draft, at(DEC_5))), DEC_5);
+      expect(summary.money).toEqual(before.money);
+      expect(debtOf(summary, 'card').next!.date).toBe('2031-01-05');
+    }
+  });
+
+  test('the same goes for a loan, from the planner or from the bill itself', () => {
+    const data = world(plan, chq({ balanceDate: FRIDAY }), loan(100000, { balanceDate: FRIDAY }), loanBill(8000));
+    const today = '2030-11-22';
+    const before = summarize(data, today);
+    expect(debtOf(before, 'loan').owed).toBe(92000);
+    for (const changes of [planDebt(data, 'loan', { cents: 12000 }, at(today)), editRepeat(data, 'pay-loan', { cents: 12000 }, at(today))]) {
+      const summary = summarize(and(data, ...changes), today);
+      expect(summary.money).toEqual(before.money);
+      expect(debtOf(summary, 'loan')).toMatchObject({ owed: 92000, next: { date: '2030-12-06', cents: 12000 } });
+    }
+  });
+
+  test('one that is due today but not out yet does change', () => {
+    const start = world(plan, chq({ balanceDate: DEC_5 }), card(70000, { balanceDate: DEC_5 }));
+    const data = and(start, ...planCardPayment(start, 'card', { cents: 9000, next: DEC_5 }, at(DEC_5)));
+    expect(summarize(data, DEC_5).bills[0]).toMatchObject({ due: DEC_5, cents: 9000, status: 'late' });
+    expect(summarize(and(data, ...planDebt(data, 'card', { cents: 5000 }, at(DEC_5))), DEC_5).bills[0]).toMatchObject({ due: DEC_5, cents: 5000, status: 'late' });
   });
 });
 

@@ -130,13 +130,13 @@ export function RepeatSheet({ id, found, draft, onClose }: FormProps & { onClose
 }
 
 function RepeatForm({ id, found, draft }: FormProps) {
-  const { data, today, act, now } = useApp();
+  const { data, summary, today, act, now } = useApp();
   const { t } = useLang();
   const close = useClose();
   const payers = usePayers();
   const [old] = useState(() => (id ? data.recurring.get(id) : undefined));
   const from = old ?? found ?? draft;
-  const firstDate = old ? nextOccurrence(old, today) : found ? nextOccurrence(found, today) : (draft?.anchor ?? addDays(today, 7));
+  const [firstDate] = useState(() => (old ? (summary.repeats.find(({ repeat }) => repeat.id === old.id)?.next ?? nextOccurrence(old, today)) : found ? nextOccurrence(found, today) : (draft?.anchor ?? addDays(today, 7))));
   const [name, setName] = useState(from ? (old || found ? repeatName({ name: from.name ?? '', merchant: from.merchant, debtId: old?.debtId }, data, t) : (draft?.name ?? '')) : '');
   const [cents, setCents] = useState<Cents | null>(from?.cents ?? null);
   const [cadence, setCadence] = useState<Cadence>(from?.cadence ?? 'monthly');
