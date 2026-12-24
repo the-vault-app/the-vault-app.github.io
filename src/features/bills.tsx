@@ -8,6 +8,7 @@ import { billMonth, type CalendarDay, type Month, monthsShown, shiftMonth, toPay
 import { diffDays, type ISODate, monthOf } from '../core/dates';
 import type { Cents } from '../core/money';
 import { payerIn } from '../core/payments';
+import { onDay } from '../core/repeats';
 import type { Bill } from '../core/summary';
 import { payBill } from '../data/actions';
 import type { Id } from '../data/model';
@@ -186,16 +187,18 @@ function BillRow({ bill }: { bill: Bill }) {
         </>
       }
       value={<span className={status === 'missing' ? 'soft crossed' : undefined}>{money(cents)}</span>}
-      onClick={() => open({ sheet: 'bill', id: repeat.id, due })}
+      onClick={() => open({ sheet: 'bill', id: repeat.id, due, paid: tx?.id })}
     />
   );
 }
 
 /** One date of a bill: what happened to it, and what you can do about it. */
-export function BillSheet({ id, due, onClose }: { id: Id; due: ISODate; onClose: () => void }) {
+export function BillSheet({ id, due, paid, onClose }: { id: Id; due: ISODate; paid?: Id | undefined; onClose: () => void }) {
   const { data, summary } = useApp();
   const { t } = useLang();
-  const bill = summary.billsBetween(due, due).find(({ repeat }) => repeat.id === id);
+  // A date can have a part that is paid and a part that isn't.
+  const parts = summary.billsBetween(due, due).filter(({ repeat }) => repeat.id === id);
+  const bill = parts.find(({ tx }) => tx?.id === paid) ?? parts[0];
   // Kept on screen while the sheet slides away.
   const [last, setLast] = useState(bill);
   if (bill && bill.status !== last?.status) setLast(bill);
@@ -215,7 +218,7 @@ function BillDetails({ bill }: { bill: Bill }) {
   const [paying, setPaying] = useState(false);
   const { repeat, due, cents, status, tx } = bill;
   const view = summary.repeats.find((one) => one.repeat.id === repeat.id);
-  const payer = payerIn(summary.accounts.map(({ account }) => account))(repeat);
+  const payer = payerIn(summary.accounts.map(({ account }) => account))(onDay(repeat, due));
   const days = diffDays(today, due);
   const text = {
     due: null,
@@ -265,7 +268,7 @@ function BillDetails({ bill }: { bill: Bill }) {
             {t.bills.already}
           </Button>
         ))}
-      {!paying && (
+      {!paying && repeat.status === 'confirmed' && (
         <Button
           kind="glass"
           onClick={() => {
@@ -294,7 +297,7 @@ function PaidForm({ bill, cents: usual }: { bill: Bill; cents: Cents }) {
   const close = useClose();
   const [cents, setCents] = useState<Cents | null>(usual);
   const [date, setDate] = useState<ISODate>(today);
-  const payer = payerIn(summary.accounts.map(({ account }) => account))(bill.repeat);
+  const payer = payerIn(summary.accounts.map(({ account }) => account))(onDay(bill.repeat, bill.due));
   // Only a balance you typed that day or later can already be without this money.
   const asks = payer?.balanceFrom === 'you' && date <= payer.balanceDate;
   const missing = !(cents && cents > 0);

@@ -250,7 +250,7 @@ function DatesButton({ billId }: { billId: Id }) {
 }
 
 function StopButton({ debtId }: { debtId: Id }) {
-  const { data, act } = useApp();
+  const { data, act, now } = useApp();
   const { t } = useLang();
   const close = useClose();
   const [bill] = useState(() => [...data.recurring.values()].find((repeat) => repeat.debtId === debtId && repeat.status === 'confirmed'));
@@ -259,7 +259,7 @@ function StopButton({ debtId }: { debtId: Id }) {
     <Button
       kind="danger"
       onClick={() => {
-        void act((current) => stopRepeat(current, bill.id), t.repeats.stopped);
+        void act((current) => stopRepeat(current, bill.id, now()), t.repeats.stopped);
         close();
       }}
     >

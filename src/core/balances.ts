@@ -2,7 +2,7 @@ import type { Account, Id, Recurring, Transaction } from '../data/model';
 import { addDays, diffDays, type ISODate, maxDate } from './dates';
 import { interestFor } from './debt';
 import type { Cents } from './money';
-import { duesOf } from './repeats';
+import { duesOf, onDay } from './repeats';
 import type { DatedMoney } from './weekly';
 
 /** A purchase can take this many days to show up at the bank. */
@@ -100,7 +100,7 @@ export function loanNow(loan: Account, payments: readonly DatedMoney[]): Cents {
 }
 
 export function followLoan(loan: Account, payments: readonly DatedMoney[]): { owed: Cents } & Accrued {
-  let owed = -loan.balance;
+  let owed = 0 - loan.balance;
   let since = loan.balanceDate;
   for (const { date, cents } of payments) {
     owed = Math.max(0, owed + Math.round(interestFor(owed, loan.apr, diffDays(since, date))) - cents);
@@ -185,7 +185,9 @@ export function missingSides(accounts: readonly Account[], txs: readonly Transac
     const twin = (accountId: Id): Transaction => ({ ...tx, id: `${tx.id}:twin`, accountId, cents: -tx.cents });
     if (onCard(tx)) {
       // Any account is better than none: the money did leave. Without one it still proves the payment.
-      const bankSide = twin((payers.find(sameBank) ?? payers[0])?.id ?? '');
+      const plan = repeats.find(({ debtId, status }) => debtId === tx.accountId && status === 'confirmed');
+      const planned = plan && payers.find(({ id }) => id === onDay(plan, tx.date).accountId);
+      const bankSide = twin((planned ?? payers.find(sameBank) ?? payers[0])?.id ?? '');
       twins.push(bankSide);
       cardSide.set(bankSide.id, tx);
     } else {

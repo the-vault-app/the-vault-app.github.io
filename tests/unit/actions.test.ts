@@ -193,7 +193,7 @@ describe('repeats, loans and budgets', () => {
 
   test('stopping a found bill does not bring the suggestion back', () => {
     const on = run(bills, confirmRepeat(summarize(bills, MONDAY).suggestions[0]!, {}, at(MONDAY)));
-    const off = run(on, stopRepeat(on, [...on.recurring.keys()][0]!));
+    const off = run(on, stopRepeat(on, [...on.recurring.keys()][0]!, at(MONDAY)));
     expect(summarize(off, MONDAY)).toMatchObject({ suggestions: [], repeats: [] });
   });
 

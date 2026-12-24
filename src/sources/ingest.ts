@@ -11,6 +11,7 @@ import {
   type Account,
   applyChanges,
   type BalanceSnapshot,
+  type CardFacts,
   chain,
   type Change,
   drop,
@@ -309,6 +310,7 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     at,
     replaced,
     accountBefore: existing ?? null,
+    facts: factsOf(statement),
   };
   changes.push(put('import', batch));
 
@@ -331,15 +333,18 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
   };
 }
 
+const factsOf = ({ last4, apr, creditLimit, minPayment, dueDate }: ParsedStatement): CardFacts => ({
+  ...(last4 && { last4 }),
+  ...(apr !== undefined && { apr }),
+  ...(creditLimit !== undefined && { creditLimit }),
+  ...(minPayment && dueDate && { minPayment, dueDate }),
+});
+
 /** Moves the known balance to the end of the statement, unless you typed a newer one. */
 function nextAccount(statement: ParsedStatement, account: Account, isNew: boolean, txs: Transaction[], plannedPayments: ReadonlyMap<string, Cents>, at: number): Account {
-  const facts: Partial<Account> = {
-    ...(statement.last4 && { last4: statement.last4 }),
-    ...(statement.apr !== undefined && { apr: statement.apr }),
-    ...(statement.creditLimit !== undefined && { creditLimit: statement.creditLimit }),
-    // An older statement doesn't take the place of what the newest one asks.
-    ...(statement.minPayment && statement.dueDate && statement.dueDate > (account.dueDate ?? '') && { minPayment: statement.minPayment, dueDate: statement.dueDate }),
-  };
+  const { minPayment, dueDate, ...rest } = factsOf(statement);
+  // An older statement doesn't take the place of what the newest one asks.
+  const facts: CardFacts = { ...rest, ...(dueDate && dueDate > (account.dueDate ?? '') && { minPayment, dueDate }) };
   if (!isNew && statement.to <= account.balanceDate) return { ...account, ...facts };
   const owed = -statement.closing;
   const carried =
@@ -398,7 +403,8 @@ export function saveReview({ changes, batch, bill, billBefore }: StatementReview
   return [...changes.map((change) => (change.kind === 'import' ? put('import', { ...batch, bill: { before: billBefore, after: bill } }) : change)), put('recurring', bill)];
 }
 
-const same = (a: Recurring | null | undefined, b: Recurring | null | undefined): boolean => JSON.stringify(a) === JSON.stringify(b);
+/** Whether you left a bill the way it was. Confirming a balance only adds what went out. */
+const same = (a: Recurring | null | undefined, b: Recurring | null | undefined): boolean => JSON.stringify(a && { ...a, settled: undefined }) === JSON.stringify(b && { ...b, settled: undefined });
 
 export interface StatementFile {
   hash: string;
@@ -417,6 +423,22 @@ export function reviewAll(files: readonly StatementFile[], data: VaultData, { at
     });
 }
 
+/** What an account says about itself without one statement: the others may still say it, and otherwise it's as it was. */
+function factsWithout({ facts, accountBefore }: ImportBatch, account: Account, others: readonly ImportBatch[]): CardFacts {
+  const { last4, apr, creditLimit, minPayment, dueDate } = account;
+  const left: CardFacts = { last4, apr, creditLimit, minPayment, dueDate };
+  const known = others.flatMap((other) => other.facts ?? []);
+  if (facts?.dueDate && account.dueDate === facts.dueDate) {
+    const asks = [...known, ...(accountBefore ? [accountBefore] : [])].filter(({ dueDate }) => dueDate).sort((a, b) => (a.dueDate! < b.dueDate! ? 1 : -1))[0];
+    Object.assign(left, { minPayment: asks?.minPayment, dueDate: asks?.dueDate });
+  }
+  for (const part of ['last4', 'apr', 'creditLimit'] as const) {
+    if (facts?.[part] === undefined || account[part] !== facts[part]) continue;
+    Object.assign(left, { [part]: known.filter((other) => other[part] !== undefined).at(-1)?.[part] ?? (accountBefore ?? account)[part] });
+  }
+  return left;
+}
+
 /** Takes an import back out, even from under newer ones. Everything you typed comes back. */
 export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
   const batch = data.import.get(id);
@@ -427,14 +449,16 @@ export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
   const others = [...data.import.values()].filter((other) => other.id !== id && other.accountId === batch.accountId);
   // Its card payment goes too, unless you or a newer statement changed it since.
   const { before: billBefore = null, after: billAfter } = batch.bill ?? {};
-  if (billAfter && same(data.recurring.get(billAfter.id), billAfter)) changes.push(billBefore ? put('recurring', billBefore) : drop('recurring', billAfter.id));
+  const billNow = billAfter && data.recurring.get(billAfter.id);
+  if (billNow && same(billNow, billAfter)) changes.push(billBefore ? put('recurring', { ...billBefore, settled: billNow.settled }) : drop('recurring', billNow.id));
 
   const newer = others.filter((other) => other.at > batch.at || (other.at === batch.at && other.to >= batch.to)).sort((a, b) => a.at - b.at || (a.to < b.to ? -1 : 1));
   const found = batch.accountBefore;
   const leftByThis = (account: Account | null) => account?.balanceFrom === 'statement' && account.balanceDate === batch.to;
   /** The account without what this statement said. Its number and rate go too, unless a newer one repeated them. */
-  const without = (account: Account | null, next: boolean): Account | null => {
+  const without = (account: Account | null, next: boolean, among: readonly ImportBatch[]): Account | null => {
     const left = leftByThis(account) ? found : account;
+    if (left && batch.facts) return { ...left, ...factsWithout(batch, account!, among) };
     return left && found && next ? { ...left, last4: found.last4, apr: found.apr, creditLimit: found.creditLimit, minPayment: found.minPayment, dueDate: found.dueDate } : left;
   };
 
@@ -447,7 +471,7 @@ export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
       return first;
     });
     const bill = billAfter && same(other.bill?.before, billAfter) ? { ...other.bill!, before: billBefore } : other.bill;
-    changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0), ...(bill && { bill }) }));
+    changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0, others.filter(({ at }) => at < other.at)), ...(bill && { bill }) }));
   });
   for (const tx of before.values()) if (data.account.has(tx.accountId)) changes.push(put('transaction', tx));
 
@@ -459,11 +483,11 @@ export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
 
   const account = data.account.get(batch.accountId);
   if (!account) return changes;
-  let back = without(account, !newer.length);
+  let back = without(account, !newer.length, others);
   // When its balance came from this statement, it goes back to the newest one that's left.
   for (const { to, closing, at } of leftByThis(account) ? others : []) {
     if (back && back.balanceDate >= to) continue;
-    back = { ...account, balance: closing, balanceDate: to, balanceAt: at, ...(account.type === 'card' && { carried: Math.max(0, -closing) }) };
+    back = { ...account, ...factsWithout(batch, account, others), balance: closing, balanceDate: to, balanceAt: at, ...(account.type === 'card' && { carried: Math.max(0, -closing) }) };
   }
   if (back) return back === account ? changes : [...changes, put('account', { ...back, name: account.name, spendable: account.spendable })];
   const inUse = [...applyChanges(data, changes).transaction.values()].some((tx) => tx.accountId === account.id);

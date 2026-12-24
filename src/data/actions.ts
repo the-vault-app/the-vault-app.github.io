@@ -1,10 +1,10 @@
 import { isAfterBalance, shrinkGap } from '../core/balances';
-import { addDays, addMonths, type ISODate, isMonthEnd, maxDate, minDate, weekStartOf } from '../core/dates';
+import { addDays, addMonths, diffDays, type ISODate, isMonthEnd, maxDate, minDate, weekStartOf } from '../core/dates';
 import { isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
-import { openAccounts, payerIn } from '../core/payments';
-import { changeFrom, type RepeatSuggestion } from '../core/repeats';
-import { type Cadence, CADENCES, nextOccurrence, type Schedule } from '../core/schedule';
+import { type Bill, firstDue, openAccounts, payerIn } from '../core/payments';
+import { changeFrom, duesOf, hasDates, onDay, type RepeatSuggestion, termsUntil } from '../core/repeats';
+import { type Cadence, cadenceDays, CADENCES, nextOccurrence, type Schedule } from '../core/schedule';
 import { freshSettings } from '../core/settings';
 import { type AccountView, summarize, type Unproven } from '../core/summary';
 import {
@@ -109,6 +109,39 @@ export interface TypedBalance {
   pending?: readonly string[];
 }
 
+/** Keeps what was assumed paid on a debt so far. Its new balance no longer tells how much that was. */
+function settle(now: VaultData, data: VaultData, debt: Account, today: ISODate): Change[] {
+  const book = summarize(data, today);
+  return [...now.recurring.values()].flatMap((repeat): Change[] => {
+    if (repeat.debtId !== debt.id || !hasDates(repeat)) return [];
+    const dates = duesOf(repeat, maxDate(firstDue(repeat), addDays(debt.balanceDate, -31)), today).map(({ due }) => due);
+    const bills = dates.length ? book.billsBetween(dates[0]!, today).filter((bill) => bill.repeat.id === repeat.id) : [];
+    // Older ones still count for an account you haven't confirmed since.
+    const oldest = [...data.account.values()].filter(({ spendable, closed }) => spendable && !closed).map(({ balanceDate }) => balanceDate).reduce(minDate, today);
+    const kept = (repeat.settled ?? []).filter(({ due }) => due >= addDays(oldest, -31) && !dates.includes(due));
+    const settled = dates.flatMap((due) => {
+      const parts = bills.filter((bill) => bill.due === due);
+      const cents = parts.find(({ status }) => status === 'assumed')?.cents;
+      const rest = parts.some(({ status }) => status === 'paid');
+      if (parts.length && cents === undefined) return [];
+      const date = repeat.settled?.find((one) => one.due === due)?.date;
+      return [{ due, cents: cents ?? 0, ...(rest && { rest }), ...(date && { date }) }];
+    });
+    return settled.length ? [put('recurring', { ...repeat, settled: [...kept, ...settled] })] : [];
+  });
+}
+
+/** Debt payments that went out after the last balance you typed, although they were due before. The debt hasn't felt them any earlier than that. */
+function sentOut(now: VaultData, { pending = [], balanceDate }: Account, still: readonly string[]): Change[] {
+  const out = pending.filter((key) => !still.includes(key));
+  return [...now.recurring.values()].flatMap((repeat): Change[] => {
+    const dates = repeat.debtId ? out.filter((key) => key.startsWith(`${repeat.id}|`)).map((key) => key.slice(repeat.id.length + 1)) : [];
+    if (!dates.length) return [];
+    const settled = (repeat.settled ?? []).filter(({ due }) => !dates.includes(due));
+    return [put('recurring', { ...repeat, settled: [...settled, ...dates.map((due) => ({ ...repeat.settled?.find((one) => one.due === due), due, date: maxDate(due, addDays(balanceDate, 1)) }))] })];
+  });
+}
+
 /** Which bills are probably not out yet, judging by how much more money there is than expected. */
 export function guessPending(difference: Cents, bills: readonly { key: string; cents: Cents }[]): string[] {
   let left = difference;
@@ -159,6 +192,8 @@ export function setBalances(data: VaultData, entries: readonly TypedBalance[], {
         ...(view.card && { carried: Math.max(0, Math.min(-cents, view.card.carried)) }),
       }),
     );
+    if (isDebt(accountId)) changes.push(...settle(applyChanges(data, changes), data, account, today));
+    else changes.push(...sentOut(applyChanges(data, changes), account, pending));
     if (account.type === 'tfsa' || account.type === 'loan') continue;
     const diff = cents - expectedBalance(view, unproven, pending);
     if (Math.abs(diff) >= WORTH_NOTING) gaps.push({ account, diff });
@@ -355,7 +390,7 @@ export interface PaidBill {
 /** "I already paid it." The bank's own line takes its place when the statement comes. */
 export function payBill(data: VaultData, { repeatId, due, cents, planned, date, inBalance }: PaidBill, now: number): Change[] {
   const repeat = data.recurring.get(repeatId);
-  const payer = repeat && payerIn(openAccounts(data.account.values()))(repeat);
+  const payer = repeat && payerIn(openAccounts(data.account.values()))(onDay(repeat, due));
   if (!repeat || !payer || cents <= 0) return [];
   const tx: Transaction = {
     id: newId(),
@@ -426,8 +461,9 @@ export const dismissRepeat = (found: RepeatSuggestion, moment: Moment): Change[]
 /** "The next payment is today": the balance you typed today still has that money in it. */
 function dueToday(data: VaultData, repeat: Recurring, next: ISODate, { today }: Moment): Change[] {
   const payer = payerIn(openAccounts(data.account.values()))(repeat);
-  if (next !== today || !payer?.spendable || payer.balanceFrom !== 'you' || payer.balanceDate !== today) return [];
-  return [put('account', { ...payer, pending: [...(payer.pending ?? []), `${repeat.id}|${today}`] })];
+  const key = `${repeat.id}|${today}`;
+  if (next !== today || !payer?.spendable || payer.balanceFrom !== 'you' || payer.balanceDate !== today || payer.pending?.includes(key)) return [];
+  return [put('account', { ...payer, pending: [...(payer.pending ?? []), key] })];
 }
 
 export function addRepeat(data: VaultData, draft: RepeatDraft, moment: Moment): Change[] {
@@ -436,26 +472,41 @@ export function addRepeat(data: VaultData, draft: RepeatDraft, moment: Moment): 
   return [put('recurring', repeat), ...dueToday(data, repeat, draft.anchor, moment)];
 }
 
-/** The last date of a bill that is settled from today on: paid already, however early, or out today. */
-const settledOn = (data: VaultData, { id }: Recurring, today: ISODate): ISODate | undefined =>
-  summarize(data, today)
-    .billsBetween(today, addMonths(today, 12))
-    .filter(({ repeat, status }) => repeat.id === id && (status === 'paid' || status === 'assumed'))
-    .at(-1)?.due;
+/** Which payments of a bill are done, and which can still change. */
+function standing(data: VaultData, old: Recurring, today: ISODate) {
+  const summary = summarize(data, today);
+  const own = (bills: readonly Bill[]) => bills.filter(({ repeat }) => repeat.id === old.id);
+  // What you planned today for today isn't done yet: you may be correcting it.
+  const isFresh = (due: ISODate) => due === today && old.setOn === today && onDay(old, due) === old;
+  const recent = own(summary.billsBetween(addDays(today, -31), addMonths(today, 12))).filter(({ status }) => status === 'paid' || status === 'assumed');
+  const late = own(summary.bills).find(({ status }) => status === 'late')?.due;
+  return {
+    /** The last one from today on that is paid. */
+    settled: recent.filter(({ due, status }) => due >= today && !(status === 'assumed' && isFresh(due))).at(-1)?.due,
+    /** The first one until today that isn't out yet. */
+    open: late ?? recent.find(({ due, status }) => status === 'assumed' && isFresh(due))?.due,
+    /** The last one before today that nobody has seen. */
+    assumed: recent.filter(({ due, status }) => due < today && status === 'assumed').at(-1)?.due,
+  };
+}
 
 /** The next payment that can still change. */
 export function openPayment(data: VaultData, repeat: Recurring, today: ISODate): ISODate {
-  const done = settledOn(data, repeat, today);
-  return nextOccurrence(repeat, done ? addDays(done, 1) : today);
+  const { settled } = standing(data, repeat, today);
+  return nextOccurrence(repeat, settled ? addDays(settled, 1) : today);
 }
 
-/** Changes a debt's payment, starting with `next`. What is settled stays the way it was. */
-function changeNext(data: VaultData, old: Recurring, next: Recurring, from: ISODate, today: ISODate): Change[] {
-  const until = minDate(today, addDays(from, -1));
-  return [put('recurring', changeFrom(old, next, maxDate(until, settledOn(data, old, today) ?? until)))];
+/** Changes a bill, starting with `next`. What is settled stays the way it was. */
+function changeNext(data: VaultData, old: Recurring, next: Recurring, from: ISODate, moment: Moment): Change[] {
+  const { today } = moment;
+  const { settled, open, assumed } = standing(data, old, today);
+  // A bill comes once in its time. One that was only assumed and gets a new date close to it came later than expected.
+  const isLater = !old.debtId && next.anchor !== old.anchor && !!assumed && Math.abs(diffDays(assumed, from)) <= Math.min(10, cadenceDays(next.cadence) / 2);
+  const until = [open === today && addDays(today, -1), isLater && addDays(assumed, -1), addDays(from, -1)].reduce<ISODate>((first, day) => (day ? minDate(first, day) : first), today);
+  return [put('recurring', changeFrom(old, next, maxDate(until, settled ?? until))), ...(settled && settled >= today ? [] : dueToday(data, next, from, moment))];
 }
 
-export function editRepeat(data: VaultData, id: Id, patch: Partial<RepeatDraft>, { today }: Moment): Change[] {
+export function editRepeat(data: VaultData, id: Id, patch: Partial<RepeatDraft>, { today, now }: Moment): Change[] {
   const old = data.recurring.get(id);
   if (!old) return [];
   const next: Recurring = { ...old, ...patch };
@@ -467,8 +518,7 @@ export function editRepeat(data: VaultData, id: Id, patch: Partial<RepeatDraft>,
     // You know better than the next statement.
     if (old.from === 'statement') next.from = 'you';
   }
-  if (!old.debtId) return [put('recurring', next)];
-  return changeNext(data, old, next, nextOccurrence(next, patch.anchor ?? today), today);
+  return changeNext(data, old, next, nextOccurrence(next, patch.anchor ?? today), { today, now });
 }
 
 /** Sets aside the monthly payment of a card. The debt itself stays out of the weekly number. */
@@ -498,16 +548,20 @@ export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payF
     max: cents,
     from: minimum ? 'statement' : 'you',
     setOn: today,
-    earlier: undefined,
+    // What a plan you stopped has paid stays paid.
+    earlier: old?.earlier,
   };
-  if (!planned) return [put('recurring', plan), ...dueToday(data, plan, next, moment)];
-  return changeNext(data, planned, plan, next, today);
+  return planned ? changeNext(data, planned, plan, next, moment) : [put('recurring', plan), ...dueToday(data, plan, next, moment)];
 }
 
-/** One the app found is kept as dismissed, so it isn't suggested again. */
-export function stopRepeat(data: VaultData, id: Id): Change[] {
+/** One the app found is kept as dismissed, so it isn't suggested again. So is one that has been paid before: what is paid stays paid. */
+export function stopRepeat(data: VaultData, id: Id, { today }: Pick<Moment, 'today'>): Change[] {
   const old = data.recurring.get(id);
   if (!old) return [];
+  const { settled, open } = standing(data, old, today);
+  const stopped = open ? addDays(open, -1) : today;
+  const earlier = old.status === 'confirmed' ? termsUntil(old, settled ?? stopped) : undefined;
+  if (earlier) return [put('recurring', { ...old, status: 'dismissed', earlier: earlier.map((one) => (one.until > stopped ? { stopped, ...one } : one)) })];
   return [old.from === 'you' && !old.merchant ? drop('recurring', id) : put('recurring', { ...old, status: 'dismissed' })];
 }
 

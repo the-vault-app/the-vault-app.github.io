@@ -178,7 +178,7 @@ function RepeatForm({ id, found, draft }: FormProps) {
         <Button
           kind="danger"
           onClick={() => {
-            void act((current) => stopRepeat(current, old.id), t.repeats.stopped);
+            void act((current) => stopRepeat(current, old.id, now()), t.repeats.stopped);
             close();
           }}
         >

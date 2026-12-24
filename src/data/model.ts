@@ -102,7 +102,7 @@ export interface Budget {
   createdAt: number;
 }
 
-/** How a debt's payment was until you changed it. What was due by then keeps its day and amount. */
+/** How a bill was until you changed it. What was due by then keeps its day, amount and account. */
 export interface EarlierTerms {
   until: ISODate;
   cadence: Cadence;
@@ -110,7 +110,24 @@ export interface EarlierTerms {
   day?: number | undefined;
   cents: Cents;
   from: Recurring['from'];
+  accountId?: Id | undefined;
+  setOn?: ISODate | undefined;
+  /** The last day before you stopped it. After it, only what was really paid counts. */
+  stopped?: ISODate | undefined;
 }
+
+export interface SettledDue {
+  due: ISODate;
+  /** What went out, when the debt was confirmed since: its new balance doesn't tell any more. */
+  cents?: Cents | undefined;
+  /** It came on top of a part you paid. */
+  rest?: boolean | undefined;
+  /** The day it went out, for one that was late. */
+  date?: ISODate | undefined;
+}
+
+/** What a card statement says about the card itself. */
+export type CardFacts = Pick<Account, 'last4' | 'apr' | 'creditLimit' | 'minPayment' | 'dueDate'>;
 
 export interface Recurring {
   id: Id;
@@ -133,8 +150,10 @@ export interface Recurring {
   from: 'found' | 'you' | 'statement';
   /** The day you last set the amount. Payments seen after it adjust the amount by themselves. */
   setOn?: ISODate | undefined;
-  /** Oldest first. */
+  /** Oldest first. A payment you stopped has only these left. */
   earlier?: readonly EarlierTerms[] | undefined;
+  /** What went out on days that later balances already hold. */
+  settled?: readonly SettledDue[] | undefined;
   createdAt: number;
 }
 
@@ -156,6 +175,7 @@ export interface ImportBatch {
   accountBefore: Account | null;
   /** The card payment it set up or moved to the next month, and what was there before. */
   bill?: { before: Recurring | null; after: Recurring } | undefined;
+  facts?: CardFacts | undefined;
 }
 
 export interface BalanceSnapshot {

@@ -115,7 +115,7 @@ function AnySheet({ request, onClose }: { request: OpenSheet; onClose: () => voi
     case 'budget':
       return <BudgetSheet categoryId={request.categoryId} onClose={onClose} />;
     case 'bill':
-      return <BillSheet id={request.id} due={request.due} onClose={onClose} />;
+      return <BillSheet id={request.id} due={request.due} paid={request.paid} onClose={onClose} />;
     case 'repeat':
       return <RepeatSheet id={request.id} found={request.found} draft={request.draft} onClose={onClose} />;
     case 'debt':

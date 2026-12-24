@@ -65,7 +65,7 @@ function NudgeTile({ nudge, i }: { nudge: Nudge; i: number }) {
 }
 
 function useLook(nudge: Nudge): Look {
-  const { data, today, open, act } = useApp();
+  const { data, today, open, act, now } = useApp();
   const { t, money, dollars, date, near } = useLang();
   const [asking, setAsking] = useState(false);
   const button = (label: string, onClick: () => void) => (
@@ -166,7 +166,7 @@ function useLook(nudge: Nudge): Look {
         icon: Repeat2,
         title: t.nudge.gone(name, after(nudge.since)),
         text: t.nudge.goneText,
-        buttons: button(t.nudge.goneYes, () => void act((d) => stopRepeat(d, nudge.repeat.id), t.repeats.stopped)),
+        buttons: button(t.nudge.goneYes, () => void act((d) => stopRepeat(d, nudge.repeat.id, now()), t.repeats.stopped)),
         later: t.nudge.goneNo,
       };
     }

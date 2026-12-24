@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { summarize } from '../../src/core/summary';
-import { editRepeat, payBill, quickAdd } from '../../src/data/actions';
+import { editRepeat, payBill, quickAdd, setBalances, stopRepeat } from '../../src/data/actions';
 import type { VaultData } from '../../src/data/model';
 import { planDebt } from '../../src/data/planner';
 import { reviewStatement, saveReview, undoImport } from '../../src/sources/ingest';
@@ -14,7 +14,7 @@ const at = (d: number) => Date.parse(`${day(d)}T15:00:00Z`);
 const mine = (more: object) => account({ balanceDate: day(1), balanceAt: at(1), ...more });
 const chequing = (balance: number, more: object = {}) => mine({ balance, ...more });
 const card = (owed: number, more: object = {}) => mine({ id: 'card', type: 'card', spendable: false, balance: -owed, carried: owed, apr: 0, last4: '1234', order: 1, ...more });
-const loan = (owed: number) => mine({ id: 'loan', type: 'loan', spendable: false, bank: 'other', balance: -owed, apr: 0, order: 2 });
+const loan = (owed: number, more: object = {}) => mine({ id: 'loan', type: 'loan', spendable: false, bank: 'other', balance: -owed, apr: 0, order: 2, ...more });
 const bill = (more: object) => repeat({ id: 'pay', name: 'Pay', merchant: undefined, cadence: 'monthly', from: 'you', setOn: day(1), ...more });
 const cardBill = (more: object) => bill({ merchant: 'card-payment', debtId: 'card', ...more });
 const start = (...changes: Parameters<typeof world>) => world(settings({ target: '2031-06-01', modeSince: day(1) }), ...changes);
@@ -128,6 +128,13 @@ describe('taking a statement back out', () => {
     expect(bills(and(data, ...undoImport(review.batch, data)))).toEqual([]);
   });
 
+  test('takes its payment along, also after you confirmed the balance', () => {
+    const { review, data } = read(start(chequing(100000), card(100000)), paper({ to: day(1), opening: -100000, closing: -100000, minPayment: 5000, dueDate: day(10) }), 2);
+    const sure = and(data, ...setBalances(data, [{ accountId: 'card', cents: -95000 }], { today: day(12), now: at(12) }));
+    expect([...sure.recurring.values()][0]!.settled).toEqual([{ due: day(10), cents: 5000 }]);
+    expect(and(sure, ...undoImport(sure.import.get(review.batch.id)!, sure)).recurring.size).toBe(0);
+  });
+
   test('brings back the one from the statement before, in any order', () => {
     const first = read(empty, asks(5, 5000, day(26)), 6);
     const second = read(first.data, asks(9, 4500, '2031-02-26'), 10);
@@ -147,5 +154,314 @@ describe('taking a statement back out', () => {
     const without = and(empty, ...saveReview(review, { withBill: false }));
     const own = and(without, cardBill({ cents: 7000, anchor: day(20) }));
     expect(bills(and(own, ...undoImport(without.import.get(review.batch.id)!, own)))).toEqual([`${day(20)} 7000`]);
+  });
+});
+
+/** A second look: what you change now never rewrites what already happened. */
+describe('what was paid stays paid', () => {
+  const money = (data: VaultData, d: string) => {
+    const { accounts, money: { available } } = summarize(data, d);
+    return { ...Object.fromEntries(accounts.map(({ account: { id }, balance }) => [id, balance])), available };
+  };
+  const dues = (data: VaultData, d: string, from = '2031-01-01', to = '2031-03-31') => summarize(data, d).billsBetween(from, to).map(({ due, cents, status }) => `${due.slice(5)} ${cents} ${status}`);
+  const moment = (d: number) => ({ today: day(d), now: at(d) });
+
+  test('from the account it came from, when another one pays from now on', () => {
+    const data = start(chequing(100000), mine({ id: 'b', bank: 'bmo', balance: 100000, order: 1 }), card(50000), cardBill({ cents: 10000, anchor: day(5), accountId: 'chq' }));
+    expect(money(data, day(6))).toMatchObject({ chq: 90000, b: 100000, card: -40000 });
+    const other = and(data, ...planDebt(data, 'card', { cents: 10000, payFrom: 'b' }, moment(6)));
+    expect(money(other, day(6))).toMatchObject({ chq: 90000, b: 100000, card: -40000 });
+    expect(money(other, '2031-02-06')).toMatchObject({ chq: 90000, b: 90000, card: -30000 });
+  });
+
+  test('also after you stop the plan, or start another one', () => {
+    const data = start(chequing(100000), card(50000), cardBill({ cents: 10000, anchor: day(15) }));
+    const bought = and(data, ...quickAdd(data, { cents: 10000, accountId: 'card', date: day(3), categoryId: 'fun' }, at(3)));
+    const early = paid(bought, { due: day(15), cents: 10000, planned: 10000 });
+    for (const [state, d] of [[early, 10], [bought, 16]] as const) {
+      const before = money(state, day(d));
+      expect(before).toMatchObject({ chq: 90000, card: -50000, available: 80000 });
+      const stopped = and(state, ...stopRepeat(state, 'pay', moment(d)));
+      expect(money(stopped, day(d))).toEqual(before);
+      expect(money(stopped, '2031-03-01')).toEqual(before);
+      expect(summarize(stopped, day(d)).debts[0]!.plan).toBeNull();
+      expect(summarize(stopped, day(d)).repeats).toEqual([]);
+      const again = and(stopped, ...planDebt(stopped, 'card', { cents: 5000, next: day(28) }, moment(d)));
+      expect(money(again, day(d))).toEqual(before);
+      expect(dues(again, day(d), day(20))).toEqual(['01-28 5000 due', '02-28 5000 due', '03-28 5000 due']);
+    }
+  });
+
+  test('also when you pay the next one early, with another amount', () => {
+    for (const more of [{ debtId: 'loan' }, {}]) {
+      const data = start(chequing(100000), loan(90000), bill({ ...more, cents: 10000, anchor: day(5), cadence: 'weekly' }));
+      expect(money(data, day(6))).toMatchObject({ chq: 90000 });
+      const early = paid(data, { due: day(12), cents: 10200, planned: 10000, date: day(6) });
+      expect(money(early, day(6))).toMatchObject({ chq: 79800 });
+      // From then on it's the new amount.
+      expect(dues(early, day(6), day(19), day(19))).toEqual(['01-19 10200 due']);
+    }
+  });
+
+  test('for any bill, when you change or stop it', () => {
+    const data = start(chequing(100000), mine({ id: 'b', bank: 'bmo', balance: 100000, order: 1 }), bill({ cents: 10000, anchor: day(5) }));
+    const before = money(data, day(6));
+    expect(before).toMatchObject({ chq: 90000, b: 100000 });
+    for (const patch of [{ cents: 15000 }, { accountId: 'b' }, { anchor: day(20) }, { cadence: 'weekly' as const }]) {
+      expect(money(and(data, ...editRepeat(data, 'pay', patch, moment(6))), day(6))).toEqual(before);
+    }
+    const more = and(data, ...editRepeat(data, 'pay', { cents: 15000 }, moment(6)));
+    expect(dues(more, day(6))).toEqual(['01-05 10000 assumed', '02-05 15000 due', '03-05 15000 due']);
+    const stopped = and(data, ...stopRepeat(data, 'pay', moment(6)));
+    expect(money(stopped, '2031-03-01')).toMatchObject({ chq: 90000 });
+    expect(summarize(stopped, day(6)).repeats).toEqual([]);
+    // One that never had a date leaves nothing behind.
+    expect(and(data, ...stopRepeat(data, 'pay', moment(3))).recurring.size).toBe(0);
+  });
+
+  test('when you confirm what the debt stands at', () => {
+    const last = start(chequing(100000), loan(5000), bill({ debtId: 'loan', cents: 10000, anchor: day(10) }));
+    expect(money(last, day(11))).toMatchObject({ chq: 95000, loan: 0 });
+    const zero = and(last, ...setBalances(last, [{ accountId: 'loan', cents: 0 }], moment(11)));
+    expect(money(zero, day(11))).toMatchObject({ chq: 95000, loan: 0 });
+    // The same when the bank asked for more than the plan.
+    const { data } = read(start(chequing(100000), card(400000), cardBill({ cents: 5000, anchor: day(22) })), paper({ to: day(1), opening: -400000, closing: -400000, minPayment: 20000, dueDate: day(22) }), 2);
+    const sure = and(data, ...setBalances(data, [{ accountId: 'card', cents: -380000 }], moment(23)));
+    expect(money(sure, day(23))).toMatchObject({ chq: 80000, card: -380000 });
+  });
+});
+
+describe('the last payment of a loan', () => {
+  const data = start(chequing(100000), loan(25000), bill({ debtId: 'loan', cents: 10000, anchor: day(10) }));
+  const month = '2031-03-10';
+
+  test('is known when you type it, smaller than the others', () => {
+    const typed = and(data, ...quickAdd(data, { cents: 5000, accountId: 'chq', date: month, categoryId: 'other' }, Date.parse(`${month}T15:00:00Z`)));
+    const { accounts, week: { spent } } = summarize(typed, '2031-03-11');
+    expect(accounts.map(({ balance }) => balance)).toEqual([75000, 0]);
+    expect(spent).toBe(0);
+  });
+
+  test('is known on the bank\'s statement too', () => {
+    const lines = [line(10, -10000, 'PRET ZED'), { ...line(10, -10000, 'PRET ZED'), date: '2031-02-10' }, { ...line(10, -5000, 'PRET ZED'), date: month }];
+    const all = read(data, paper({ type: 'chequing', last4: '2233', from: day(1), to: '2031-03-31', opening: 100000, closing: 75000, lines }), 29).data;
+    expect(summarize(all, '2031-04-01').accounts.map(({ balance }) => balance)).toEqual([75000, 0]);
+  });
+});
+
+describe('what a card statement asks', () => {
+  const statement = (minPayment: number, dueDate: string, to = day(1), owed = 200000) => paper({ to, opening: -owed, closing: -owed, minPayment, dueDate });
+  const due = (data: VaultData, d: number, from = day(1), to = '2031-03-31') => summarize(data, day(d)).billsBetween(from, to).map(({ due: on, cents, status }) => `${on.slice(5)} ${cents} ${status}`);
+
+  test('is still asked after you paid a part of it', () => {
+    const { data } = read(start(chequing(100000), card(200000)), statement(10000, day(22)), 2);
+    const [id] = [...data.recurring.keys()];
+    const part = and(data, ...payBill(data, { repeatId: id!, due: day(22), cents: 2000, planned: 10000, date: day(15), inBalance: false }, at(15)));
+    expect(due(part, 15, day(1), day(31))).toEqual(['01-22 8000 due', '01-22 2000 paid']);
+    expect(summarize(part, day(15)).debts[0]!.next).toMatchObject({ date: day(22), cents: 8000 });
+    expect(now(part, 23)).toMatchObject({ chq: 90000, card: -190000 });
+    // The rest, paid in turn, is for the same date.
+    const rest = and(part, ...payBill(part, { repeatId: id!, due: day(22), cents: 8000, planned: 8000, date: day(18), inBalance: false }, at(18)));
+    expect(due(rest, 18, day(1), day(31))).toEqual(['01-22 8000 paid', '01-22 2000 paid']);
+    expect(due(rest, 18, '2031-02-01', '2031-02-28')).toEqual(['02-22 9500 due']);
+    expect(now(rest, 23)).toMatchObject({ chq: 90000, card: -190000 });
+  });
+
+  describe('and wasn\'t paid yet', () => {
+    const moment = (d: number) => ({ today: day(d), now: at(d) });
+    const partOf = (owed: number, cents: number) => {
+      const { data } = read(start(chequing(100000), card(owed)), statement(10000, day(22), day(1), owed), 2);
+      const [id] = [...data.recurring.keys()] as [string];
+      return { id, data: and(data, ...payBill(data, { repeatId: id, due: day(22), cents, planned: 10000, date: day(15), inBalance: false }, at(15))) };
+    };
+
+    test('takes the last few dollars along', () => {
+      const { data } = partOf(10200, 6000);
+      expect(due(data, 21, day(20), day(31))).toContain('01-22 4200 due');
+      expect(now(data, 23)).toMatchObject({ chq: 89800, card: 0 });
+    });
+
+    test('stays out when you pay the next one early', () => {
+      const { id, data } = partOf(200000, 2000);
+      expect(now(data, 23)).toMatchObject({ chq: 90000, card: -190000 });
+      const next = and(data, ...payBill(data, { repeatId: id, due: '2031-02-22', cents: 20000, planned: 9500, date: day(23), inBalance: false }, at(23)));
+      expect(now(next, 23)).toMatchObject({ chq: 70000, card: -170000 });
+    });
+
+    test('is found when you pay it a few days late', () => {
+      const { id, data } = partOf(200000, 2000);
+      const late = and(data, ...payBill(data, { repeatId: id, due: day(22), cents: 8000, planned: 8000, date: day(25), inBalance: false }, at(25)));
+      expect(now(late, 26)).toMatchObject({ chq: 90000, card: -190000 });
+    });
+
+    test('doesn\'t go out once you stop the plan', () => {
+      const { id, data } = partOf(200000, 2000);
+      const before = and(data, ...stopRepeat(data, id, moment(16)));
+      expect(now(before, 23)).toMatchObject({ chq: 98000, card: -198000 });
+      expect(now(and(before, ...planDebt(before, 'card', { cents: 5000, next: '2031-02-10' }, moment(24))), 24)).toMatchObject({ chq: 98000, card: -198000 });
+      // Stopped after it went out, it stays out.
+      expect(now(and(data, ...stopRepeat(data, id, moment(23))), 23)).toMatchObject({ chq: 90000, card: -190000 });
+    });
+
+    test('stays out when you confirm what the card stands at', () => {
+      const { data } = partOf(200000, 2000);
+      const sure = and(data, ...setBalances(data, [{ accountId: 'card', cents: -190000 }], moment(23)));
+      expect(now(sure, 23)).toMatchObject({ chq: 90000, card: -190000 });
+      const twice = and(sure, ...setBalances(sure, [{ accountId: 'card', cents: -190000 }], moment(24)));
+      expect(now(twice, 24)).toMatchObject({ chq: 90000, card: -190000 });
+    });
+  });
+
+  test('was asked of the payment before you moved the next one', () => {
+    const { data } = read(start(chequing(100000), card(200000), cardBill({ cents: 2000, anchor: day(10) })), statement(10000, day(31)), 2);
+    const early = read(start(chequing(100000), card(200000), cardBill({ cents: 2000, anchor: day(17) })), statement(10000, day(31)), 2).data;
+    expect(now(data, 11)).toMatchObject({ chq: 98000 });
+    expect(now(early, 18)).toMatchObject({ chq: 90000 });
+    const moved = and(early, ...planDebt(early, 'card', { cents: 3000, next: day(29) }, { today: day(18), now: at(18) }));
+    expect(now(moved, 18)).toMatchObject({ chq: 90000, card: -190000 });
+    expect(due(moved, 18, day(18), day(31))).toEqual(['01-29 3000 due']);
+  });
+
+  test('is asked once, by the last payment before its day', () => {
+    const { data } = read(start(chequing(100000), card(200000), cardBill({ cents: 2000, anchor: day(31), day: 31 })), statement(10000, '2031-02-14', day(24)), 25);
+    expect(due(data, 25)).toEqual(['01-31 10000 due', '02-28 2000 due', '03-31 2000 due']);
+  });
+});
+
+describe('a payment moved to today', () => {
+  test('is still to be paid, for any bill or loan too', () => {
+    for (const more of [{}, { debtId: 'loan' }]) {
+      const data = start(chequing(100000, { balanceDate: day(5), balanceAt: at(5) }), loan(50000), bill({ ...more, cents: 10000, anchor: day(20) }));
+      const today = and(data, ...editRepeat(data, 'pay', { anchor: day(5) }, { today: day(5), now: at(5) }));
+      expect(now(today, 5)).toMatchObject({ chq: 100000 });
+      expect(now(today, 5).bills.slice(0, 2)).toEqual(['01-05 10000 late', '02-05 10000 due']);
+      // Changing the price of one that went out today doesn't ask for it again.
+      const out = start(chequing(100000, { balanceDate: day(5), balanceAt: at(5) }), loan(50000), bill({ ...more, cents: 10000, anchor: day(5) }));
+      expect(now(and(out, ...editRepeat(out, 'pay', { cents: 12000 }, { today: day(5), now: at(5) })), 5).bills[0]).toBe('01-05 10000 assumed');
+    }
+  });
+
+
+  test('is still to be paid', () => {
+    const data = start(chequing(100000, { balanceDate: day(5), balanceAt: at(5) }), card(50000, { balanceDate: day(5), balanceAt: at(5) }), cardBill({ cents: 10000, anchor: day(20) }));
+    const today = and(data, ...planDebt(data, 'card', { cents: 10000, next: day(5) }, { today: day(5), now: at(5) }));
+    expect(now(today, 5)).toMatchObject({ chq: 100000, card: -50000 });
+    expect(now(today, 5).bills.slice(0, 2)).toEqual(['01-05 10000 late', '02-05 10000 due']);
+  });
+});
+
+describe('a payment that is not out yet', () => {
+  const moment = (d: number) => ({ today: day(d), now: at(d) });
+  const kinds = [{}, { debtId: 'loan' }, { debtId: 'card', merchant: 'card-payment' }];
+  const sure = { balanceDate: day(5), balanceAt: at(5) };
+  const today = (more: object) => start(chequing(100000, { ...sure, pending: [`pay|${day(5)}`] }), loan(50000, sure), card(50000, sure), bill({ ...more, cents: 10000, anchor: day(5) }));
+
+  test('doesn\'t go out any more once you stop it', () => {
+    for (const more of kinds) {
+      expect(now(today(more), 5).bills[0]).toBe('01-05 10000 late');
+      const data = and(today(more), ...stopRepeat(today(more), 'pay', moment(5)));
+      expect(now(data, 5).bills).toEqual([]);
+      expect(now(data, 12)).toMatchObject({ chq: 100000, card: -50000, loan: -50000, bills: [] });
+    }
+  });
+
+  test('moves when you give it another date', () => {
+    for (const more of kinds) {
+      const data = today(more);
+      const moved = and(data, ...(more === kinds[2] ? planDebt(data, 'card', { cents: 10000, next: day(29) }, moment(5)) : editRepeat(data, 'pay', { anchor: day(29) }, moment(5))));
+      expect(now(moved, 5).bills[0]).toBe('01-29 10000 due');
+      expect(now(moved, 28)).toMatchObject({ chq: 100000 });
+    }
+  });
+
+  test('has reached the debt when you confirm the account that paid it', () => {
+    for (const more of kinds.slice(1)) {
+      const data = today(more);
+      const before = now(data, 10);
+      expect(before).toMatchObject({ chq: 90000, [more === kinds[2] ? 'card' : 'loan']: -40000 });
+      const confirmed = and(data, ...setBalances(data, [{ accountId: 'chq', cents: 90000 }], moment(10)));
+      expect(now(confirmed, 10)).toEqual(before);
+      // Also when you say so before the app would have thought it.
+      const soon = and(data, ...setBalances(data, [{ accountId: 'chq', cents: 90000, pending: [] }], moment(6)));
+      expect(now(soon, 6)).toMatchObject({ chq: 90000, [more === kinds[2] ? 'card' : 'loan']: -40000 });
+    }
+  });
+
+  test('stays away between the day you stop and one you paid early', () => {
+    const data = start(chequing(100000), bill({ cents: 1000, cadence: 'weekly', anchor: day(5) }));
+    const early = paid(data, { due: day(19), cents: 1000, date: day(6) });
+    expect(now(early, 13)).toMatchObject({ chq: 97000 });
+    expect(now(and(early, ...stopRepeat(early, 'pay', moment(7))), 13)).toMatchObject({ chq: 98000 });
+  });
+});
+
+describe('a mistake in a bill', () => {
+  const moment = (d: number) => ({ today: day(d), now: at(d) });
+
+  test('made today is gone once you correct it today', () => {
+    const empty = start(chequing(100000), card(50000), loan(50000));
+    const planned = and(empty, ...planDebt(empty, 'card', { cents: 10000, next: day(5) }, moment(5)));
+    expect(now(planned, 5)).toMatchObject({ chq: 90000, card: -40000 });
+    const [id] = [...planned.recurring.keys()] as [string];
+    const moved = and(planned, ...planDebt(planned, 'card', { cents: 10000, next: day(29) }, moment(5)));
+    expect(now(moved, 5)).toMatchObject({ chq: 100000, card: -50000 });
+    expect(now(moved, 5).bills[0]).toBe('01-29 10000 due');
+    const less = and(planned, ...planDebt(planned, 'card', { cents: 4000, next: day(5) }, moment(5)));
+    expect(now(less, 5)).toMatchObject({ chq: 96000, card: -46000 });
+    expect(now(and(planned, ...stopRepeat(planned, id, moment(5))), 5)).toMatchObject({ chq: 100000, card: -50000, bills: [] });
+    // The day after, it went out.
+    expect(now(and(planned, ...stopRepeat(planned, id, moment(6))), 6)).toMatchObject({ chq: 90000, card: -40000 });
+  });
+
+  test('doesn\'t bring back what already went out today', () => {
+    const old = start(chequing(100000), card(50000), cardBill({ cents: 10000, anchor: day(5) }));
+    const first = and(old, ...planDebt(old, 'card', { cents: 7000, next: '2031-02-05' }, moment(5)));
+    const second = and(first, ...planDebt(first, 'card', { cents: 6000, next: '2031-02-05' }, moment(5)));
+    for (const data of [old, first, second]) expect(now(data, 5)).toMatchObject({ chq: 90000, card: -40000 });
+  });
+
+  test('in its date: a bill that comes later than expected is still one bill', () => {
+    const data = start(chequing(100000), bill({ cents: 10000, anchor: day(3) }));
+    expect(now(data, 6)).toMatchObject({ chq: 90000 });
+    for (const [d, chq] of [[4, 90000], [5, 90000], [6, 90000], [9, 100000]] as const) {
+      const moved = and(data, ...editRepeat(data, 'pay', { anchor: day(d) }, moment(6)));
+      expect(now(moved, 6)).toMatchObject({ chq });
+      expect(now(moved, 20)).toMatchObject({ chq: 90000 });
+    }
+    // Unless it was really paid, or the new date is for the next one.
+    const known = paid(data, { due: day(3), cents: 10000, date: day(3) });
+    expect(now(and(known, ...editRepeat(known, 'pay', { anchor: day(9) }, moment(6))), 6)).toMatchObject({ chq: 90000 });
+    expect(now(and(data, ...editRepeat(data, 'pay', { anchor: day(28) }, moment(6))), 6)).toMatchObject({ chq: 90000 });
+  });
+});
+
+describe('payments that are not out yet', () => {
+  test('never add up to more than the debt', () => {
+    const weekly = bill({ debtId: 'loan', cents: 10000, cadence: 'weekly', anchor: day(9) });
+    const data = start(chequing(100000, { balanceDate: day(16), balanceAt: at(16), pending: [`pay|${day(9)}`, `pay|${day(16)}`] }), loan(15000), weekly);
+    expect(now(data, 16).bills).toEqual(['01-09 10000 late', '01-16 5000 late']);
+  });
+});
+
+describe('statements added out of order', () => {
+  test('take what they ask with them', () => {
+    const empty = start(chequing(100000), card(100000));
+    const february = read(empty, paper({ from: '2031-02-01', to: '2031-02-28', opening: -100000, closing: -100000, minPayment: 7000, dueDate: '2031-03-21' }), 30);
+    const both = read(february.data, paper({ from: day(2), to: day(31), opening: -100000, closing: -100000, minPayment: 5000, dueDate: '2031-02-21' }), 31);
+    expect(both.data.account.get('card')).toMatchObject({ minPayment: 7000, dueDate: '2031-03-21' });
+    const left = and(both.data, ...undoImport(february.review.batch, both.data));
+    expect(left.account.get('card')).toMatchObject({ minPayment: 5000, dueDate: '2031-02-21', balanceDate: day(31) });
+    const none = and(left, ...undoImport(left.import.get(both.review.batch.id)!, left));
+    expect(none.account).toEqual(empty.account);
+  });
+
+  test('leave what the others still say, also next to a balance you typed later', () => {
+    const typed = start(chequing(100000), card(100000, { last4: undefined, apr: undefined, balanceDate: '2031-02-10' }));
+    const february = read(typed, paper({ from: '2031-02-01', to: '2031-02-28', opening: -100000, closing: -100000, apr: 21, minPayment: 7000, dueDate: '2031-03-21' }), 30);
+    const both = read(february.data, paper({ from: day(2), to: day(31), opening: -100000, closing: -100000, apr: 20, minPayment: 5000, dueDate: '2031-02-21' }), 31);
+    const left = and(both.data, ...undoImport(february.review.batch, both.data));
+    expect(left.account.get('card')).toMatchObject({ last4: '1234', apr: 20, minPayment: 5000, balance: -100000, balanceDate: '2031-02-10' });
+    const none = and(left, ...undoImport(left.import.get(both.review.batch.id)!, left));
+    expect(none.account).toEqual(typed.account);
   });
 });
