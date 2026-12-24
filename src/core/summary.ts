@@ -133,7 +133,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   const loanPayments: (DatedMoney & { loan: Id })[] = [];
   for (const { repeatId, tx } of matches) {
     const loan = accountOf.get(data.recurring.get(repeatId)!.debtId ?? '');
-    if (loan?.type === 'loan' && tx.date > loan.balanceDate) loanPayments.push({ loan: loan.id, date: tx.date, cents: -tx.cents });
+    if (loan?.type === 'loan' && isAfterBalance(loan, tx)) loanPayments.push({ loan: loan.id, date: tx.date, cents: -tx.cents });
   }
   const plannedPayments = new Map(planned);
   /** A card's old debt or a loan on a day, with the interest that isn't in it yet. */

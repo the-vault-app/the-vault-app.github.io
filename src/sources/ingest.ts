@@ -2,8 +2,9 @@ import { cardState, POSTING_DAYS, shrinkGap } from '../core/balances';
 import { addDays, diffDays, type ISODate } from '../core/dates';
 import { type Identity, identify, isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
-import { findPayments, openAccounts } from '../core/payments';
-import { changeFrom, linkRepeats } from '../core/repeats';
+import { findPayments, LATE_DAYS, openAccounts } from '../core/payments';
+import { changeFrom, linkRepeats, provesPayment } from '../core/repeats';
+import { cadenceDays } from '../core/schedule';
 import { fold } from '../core/text';
 import { deleteAccount } from '../data/actions';
 import {
@@ -107,8 +108,24 @@ function pairOff(typed: readonly Transaction[], lines: readonly ParsedLine[], fi
 }
 
 /** Which lines confirm what you typed: first on this account, then on your other ones, in case you picked the wrong card. */
-function confirmedBy(lines: readonly ParsedLine[], account: Account, data: VaultData): Map<ParsedLine, Transaction> {
-  const typed = [...data.transaction.values()].filter(({ source }) => source === 'quick' || source === 'pay');
+function confirmedBy(all: readonly ParsedLine[], account: Account, data: VaultData): Map<ParsedLine, Transaction> {
+  const who = new Map(all.map((line) => [line, identify({ ...line, card: account.type === 'card' }).merchant]));
+  // A bill you said was paid knows its merchant, so it goes first.
+  const billOf = ({ recurringId, due }: Transaction) => (recurringId && due ? data.recurring.get(recurringId) : undefined);
+  const every = [...data.transaction.values()].filter(({ source }) => source === 'quick' || source === 'pay');
+  const proven = pairOff(
+    every.filter(billOf),
+    all,
+    (tx, line) => {
+      const bill = billOf(tx)!;
+      const late = diffDays(tx.date, line.date);
+      // You may say it days after paying, but last week's payment of a weekly bill is another one.
+      const early = Math.min(LATE_DAYS, Math.floor(cadenceDays(bill.cadence) / 7));
+      return late >= -early && late <= POSTING_DAYS && provesPayment(bill, tx.cents, { cents: line.cents, merchant: who.get(line)! });
+    },
+  );
+  const lines = all.filter((line) => !proven.has(line));
+  const typed = every.filter((tx) => !billOf(tx));
   const here = typed.filter((tx) => tx.accountId === account.id);
   const elsewhere = typed.filter((tx) => tx.accountId !== account.id && ['chequing', 'savings', 'card'].includes(data.account.get(tx.accountId)?.type ?? ''));
 
@@ -129,7 +146,7 @@ function confirmedBy(lines: readonly ParsedLine[], account: Account, data: Vault
 
   const found = pairOff(here, lines, (tx, line) => fits(tx, line, bought.has(line)));
   const left = lines.filter((line) => !found.has(line));
-  return new Map([...found, ...pairOff(elsewhere, left, (tx, line) => fits(tx, line, false))]);
+  return new Map([...proven, ...found, ...pairOff(elsewhere, left, (tx, line) => fits(tx, line, false))]);
 }
 
 /** What you chose for this merchant. Money coming in has its own rule, and what counts as a refund follows the purchases. */
@@ -226,6 +243,8 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
         incomeType: quick.incomeType,
         unsure: undefined,
         note: quick.note,
+        recurringId: quick.recurringId,
+        due: quick.due,
         createdAt: quick.createdAt,
       };
       return { status: 'matched', tx: merged, ...(quick.cents !== line.cents && { typed: quick.cents }) };

@@ -220,6 +220,24 @@ export interface QuickEntry {
   note?: string | undefined;
 }
 
+/** The balance you typed already felt this one: it explains part of the "not tracked" money. */
+function explain(data: VaultData, account: Account, tx: Transaction): Change[] {
+  if (isAfterBalance(account, tx)) return [];
+  const gap = [...data.transaction.values()].find(
+    (other) =>
+      other.source === 'adjustment' &&
+      other.accountId === account.id &&
+      other.kind !== 'transfer' &&
+      other.cents > 0 === tx.cents > 0 &&
+      (other.since ?? other.date) <= tx.date &&
+      // A gap that opened before this week is dated last week, but it covers every day until the balance.
+      (tx.date <= other.date || other.createdAt === account.balanceAt),
+  );
+  if (!gap) return [];
+  const left = shrinkGap(gap, tx.cents);
+  return [left ? put('transaction', left) : drop('transaction', gap.id)];
+}
+
 export function quickAdd(data: VaultData, { cents, accountId, date, categoryId = 'other', incomeType, note }: QuickEntry, now: number): Change[] {
   const account = data.account.get(accountId);
   if (!account || cents <= 0) return [];
@@ -238,15 +256,7 @@ export function quickAdd(data: VaultData, { cents, accountId, date, categoryId =
     source: 'quick',
     createdAt: now,
   };
-  const changes: Change[] = [put('transaction', tx)];
-  if (!isAfterBalance(account, tx)) {
-    // The balance you typed already felt this one: it explains part of the "not tracked" money.
-    const gap = [...data.transaction.values()].find((other) => other.source === 'adjustment' && other.accountId === accountId && other.kind === tx.kind && (other.since ?? other.date) <= date && date <= other.date);
-    if (gap) {
-      const left = shrinkGap(gap, tx.cents);
-      changes.push(left ? put('transaction', left) : drop('transaction', gap.id));
-    }
-  }
+  const changes = [put('transaction', tx), ...explain(data, account, tx)];
   const settings = settingsOf(data, date);
   if (settings.quickAccountId !== accountId) changes.push(put('settings', { ...settings, quickAccountId: accountId }));
   return changes;
@@ -272,6 +282,7 @@ function patched(tx: Transaction, patch: TransactionPatch, by: Transaction['cate
     next.unsure = undefined;
   }
   next.incomeType = next.kind === 'income' ? (next.incomeType ?? 'other') : undefined;
+  if ('recurringId' in patch && patch.recurringId !== tx.recurringId) next.due = undefined;
   return next;
 }
 
@@ -326,6 +337,42 @@ export function gotPaid(data: VaultData, { date, cents, inBalance }: { date: ISO
 }
 
 // --- Repeats and loans ---------------------------------------------------------
+
+export interface PaidBill {
+  repeatId: Id;
+  /** Which date of the bill it was. */
+  due: ISODate;
+  /** Always positive. */
+  cents: Cents;
+  /** The day you paid. */
+  date: ISODate;
+  /** The money was already gone from the balance you typed. */
+  inBalance: boolean;
+}
+
+/** "I already paid it." The bank's own line takes its place when the statement comes. */
+export function payBill(data: VaultData, { repeatId, due, cents, date, inBalance }: PaidBill, now: number): Change[] {
+  const repeat = data.recurring.get(repeatId);
+  const payer = repeat && payerIn(openAccounts(data.account.values()))(repeat);
+  if (!repeat || !payer || cents <= 0) return [];
+  const tx: Transaction = {
+    id: newId(),
+    accountId: payer.id,
+    // Not in the balance yet: it has to count on top of it.
+    date: inBalance ? minDate(date, payer.balanceDate) : maxDate(date, payer.balanceDate),
+    cents: -cents,
+    kind: repeat.merchant === 'card-payment' ? 'transfer' : 'expense',
+    name: repeat.name,
+    merchant: repeat.merchant ?? 'bill',
+    categoryId: repeat.categoryId,
+    categoryBy: 'you',
+    source: 'quick',
+    recurringId: repeatId,
+    due,
+    createdAt: inBalance ? payer.balanceAt - 1 : now,
+  };
+  return [put('transaction', tx), ...explain(data, payer, tx)];
+}
 
 export interface RepeatDraft {
   name: string;

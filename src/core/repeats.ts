@@ -220,7 +220,15 @@ export interface PaymentMatch {
 }
 
 /** Close enough to be the same bill. */
-const isNear = (cents: Cents, usual: Cents) => Math.abs(cents - usual) <= usual * 0.03;
+const isNear = (cents: Cents, usual: Cents) => Math.abs(cents - usual) <= Math.abs(usual) * 0.03;
+
+/** Whether a bank line can be the payment you typed for a bill. Its merchant tells more than its amount. */
+export function provesPayment(repeat: Recurring, typed: Cents, line: { cents: Cents; merchant: string }): boolean {
+  const off = Math.abs(line.cents - typed);
+  if (line.cents >= 0) return false;
+  if (repeat.merchant) return line.merchant === repeat.merchant ? off <= Math.max(100, -typed * 0.15) : off === 0 && isOperation(line.merchant);
+  return isOperation(line.merchant) && !BY_HAND.has(line.merchant) ? false : isNear(line.cents, typed);
+}
 
 /** Without a merchant to look for, only these can be a bill paid by hand. */
 const BY_HAND = new Set<string>(['interac-out', 'withdrawal', 'cheque', 'quick']);
@@ -259,6 +267,12 @@ export function matchPayments(txs: readonly Transaction[], repeats: readonly Rec
     };
     // What you linked by hand comes first, however far from the date.
     const linked = payments.filter((tx) => tx.recurringId === repeat.id);
+    for (const tx of linked) {
+      if (!tx.due || taken.has(tx.due) || !duesOf(repeat, tx.due, tx.due).length) continue;
+      taken.add(tx.due);
+      used.add(tx.id);
+      matches.push({ repeatId: repeat.id, due: tx.due, tx });
+    }
     take(linked, cadenceDays(repeat.cadence));
     for (const tx of linked) {
       if (used.has(tx.id)) continue;

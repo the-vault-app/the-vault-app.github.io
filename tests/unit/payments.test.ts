@@ -1,7 +1,10 @@
+import fc from 'fast-check';
 import { describe, expect, test } from 'vitest';
 import { addDays } from '../../src/core/dates';
 import { type AccountView, summarize, type Summary } from '../../src/core/summary';
-import { addLoan, addRepeat, planCardPayment, setBalances, startWith } from '../../src/data/actions';
+import { addLoan, addRepeat, deleteTransaction, editTransaction, payBill, planCardPayment, setBalances, startWith } from '../../src/data/actions';
+import { reviewStatement, saveReview, undoImport } from '../../src/sources/ingest';
+import type { ParsedStatement } from '../../src/sources/types';
 import { and, account, batch, FRIDAY, repeat, settings, tx, world } from '../fixtures/world';
 
 /** Friday 2030-11-22. A payment has one state, and both accounts, the week and the calendar agree on it. */
@@ -180,4 +183,127 @@ test('a balance typed long after a late payment holds it', () => {
   const after = and(data, ...setBalances(data, [{ accountId: 'chq', cents: 5000 }], at(later)));
   expect([...after.transaction.values()]).toMatchObject([{ cents: 5000 - (30000 - 40000) }]);
   expect(viewOf(summarize(after, later), 'loan').balance).toBe(-40000);
+});
+
+describe('"I already paid it"', () => {
+  const NOV_19 = '2030-11-19';
+  const start = world(four, account({ balance: 100000, balanceDate: '2030-11-15' }), card('card', 50000, { balanceDate: '2030-11-15' }), cardBill('pay', 'card', { anchor: '2030-12-05' }), repeat({ id: 'power', name: 'Power', merchant: 'power zed', cadence: 'monthly', anchor: TODAY, cents: 10000 }));
+  const early = (data: ReturnType<typeof world>, repeatId: string, due: string, more = {}) => and(data, ...payBill(data, { repeatId, due, cents: 10000, date: NOV_19, inBalance: false, ...more }, at(NOV_19, 12).now));
+
+  test('takes that date, not the closest one', () => {
+    // 16 days early: closer to November 5 than to December 5.
+    const paid = early(start, 'pay', '2030-12-05');
+    const summary = summarize(paid, NOV_19);
+    expect(viewOf(summary, 'chq').balance).toBe(90000);
+    expect(viewOf(summary, 'card').card).toEqual({ owed: 40000, carried: 40000, fresh: 0 });
+    expect(summary.repeats.find(({ repeat: { id } }) => id === 'pay')!.next).toBe('2031-01-05');
+    expect(summarize(paid, '2030-12-06').accounts.map(({ balance }) => balance)).toEqual([80000, -40000]);
+    expect(summary.week.spent).toBe(0);
+  });
+
+  test('already gone from the balance you typed: it explains the "not tracked" money', () => {
+    const typed = and(start, ...setBalances(start, [{ accountId: 'chq', cents: 88000 }], at(NOV_19)));
+    expect(summarize(typed, NOV_19).week.spent).toBe(12000);
+    const paid = early(typed, 'power', TODAY, { inBalance: true });
+    expect(viewOf(summarize(paid, NOV_19), 'chq').balance).toBe(88000);
+    expect(summarize(paid, NOV_19).week.spent).toBe(2000);
+    // For the card it was moved, not spent, and explains it just as well.
+    const card = early(typed, 'pay', '2030-12-05', { inBalance: true });
+    expect(summarize(card, NOV_19).week.spent).toBe(2000);
+    expect(viewOf(summarize(card, NOV_19), 'chq').balance).toBe(88000);
+  });
+
+  test('not in the balance yet: it comes off it', () => {
+    const typed = and(start, ...setBalances(start, [{ accountId: 'chq', cents: 100000 }], at(NOV_19)));
+    expect(viewOf(summarize(early(typed, 'power', TODAY), NOV_19), 'chq').balance).toBe(90000);
+  });
+
+  test('one you had said was not out yet stops waiting', () => {
+    const data = world(four, account({ balance: 30000, balanceDate: TODAY, pending: [`pay-loan|${TODAY}`] }), loan({ balanceDate: TODAY }), loanBill());
+    const paid = and(data, ...payBill(data, { repeatId: 'pay-loan', due: TODAY, cents: 40000, date: TODAY, inBalance: false }, at(TODAY, 12).now));
+    const summary = summarize(paid, TODAY);
+    expect(viewOf(summary, 'chq').balance).toBe(-10000);
+    expect(viewOf(summary, 'loan').balance).toBe(-40000);
+    expect(billOf(summary, TODAY)).toMatchObject({ status: 'paid' });
+  });
+
+  test('never makes or loses a cent, and taking it back changes nothing', () => {
+    fc.assert(
+      fc.property(fc.constantFrom('pay', 'power'), fc.integer({ min: 0, max: 6 }), fc.boolean(), fc.integer({ min: 0, max: 100000 }), (id, wait, inBalance, typed) => {
+        const today = addDays('2030-11-15', wait);
+        const data = and(start, ...setBalances(start, [{ accountId: 'chq', cents: typed }], at(today)));
+        const before = summarize(data, today);
+        const due = before.bills.find((bill) => bill.repeat.id === id)!;
+        const paid = and(data, ...payBill(data, { repeatId: id, due: due.due, cents: due.cents, date: today, inBalance }, at(today, 12).now));
+        const after = summarize(paid, today);
+        const toPay = (summary: Summary) => summary.bills.filter(({ status }) => status === 'due').reduce((total, { cents }) => total + cents, 0);
+        expect(toPay(before) - toPay(after)).toBe(due.cents);
+        expect(before.money.available - after.money.available).toBe(inBalance ? 0 : due.cents);
+        expect(viewOf(after, 'card').balance - viewOf(before, 'card').balance).toBe(id === 'pay' ? due.cents : 0);
+        const tx = [...paid.transaction.values()].find((other) => other.recurringId)!;
+        if (!inBalance) expect(summarize(and(paid, ...deleteTransaction(paid, tx.id)), today).week).toEqual(before.week);
+      }),
+      { numRuns: 80 },
+    );
+  });
+
+  test('picking another bill for it by hand forgets the date', () => {
+    const paid = early(start, 'power', TODAY);
+    const [id] = [...paid.transaction.keys()];
+    expect(and(paid, ...editTransaction(paid, id!, { recurringId: undefined })).transaction.get(id!)!.due).toBeUndefined();
+  });
+
+  describe('when the statement comes', () => {
+    const line = (date: string, cents: number, text: string, type = 'Paiement div.') => ({ date, cents, text, type });
+    const statement = (lines: ReturnType<typeof line>[], more = {}): ParsedStatement => ({ bank: 'scotia', type: 'chequing', from: '2030-11-01', to: '2030-11-20', opening: 100000, closing: 100000 + lines.reduce((total, { cents }) => total + cents, 0), offBy: 0, lines, ...more });
+    const load = (data: ReturnType<typeof world>, parsed: ParsedStatement, hash = 'h') => {
+      const review = reviewStatement(parsed, data, { hash, at: at('2030-11-21').now });
+      return { review, data: and(data, ...saveReview(review)) };
+    };
+
+    test('its line takes the place of yours, also when the amount moved a little', () => {
+      const typed = and(start, ...setBalances(start, [{ accountId: 'chq', cents: 90000 }], at(NOV_19)));
+      const paid = early(typed, 'power', TODAY, { inBalance: true });
+      const { review, data } = load(paid, statement([line('2030-11-20', -10100, 'Power Zed')]));
+      expect(review).toMatchObject({ matched: 1, added: 0, lines: [{ typed: -10000 }] });
+      expect([...data.transaction.values()]).toMatchObject([{ cents: -10100, recurringId: 'power', due: TODAY, source: 'statement' }]);
+      const summary = summarize(data, '2030-11-23');
+      expect(viewOf(summary, 'chq').balance).toBe(89900);
+      expect(billOf(summary, TODAY)).toMatchObject({ status: 'paid', cents: 10100 });
+    });
+
+    test('taking it out again brings yours back', () => {
+      const paid = early(start, 'power', TODAY);
+      const { review, data } = load(paid, statement([line('2030-11-20', -10100, 'Power Zed')]));
+      const back = and(data, ...undoImport(review.batch, data));
+      expect([...back.transaction.values()]).toEqual([...paid.transaction.values()]);
+      expect(summarize(back, NOV_19).accounts).toEqual(summarize(paid, NOV_19).accounts);
+    });
+
+    test('a weekly bill keeps last week\'s payment apart from the one you made early', () => {
+      const weekly = and(start, repeat({ id: 'gym', name: 'Gym', merchant: 'gym zed', cadence: 'weekly', anchor: '2030-11-15', cents: 2000 }));
+      const paid = and(weekly, ...payBill(weekly, { repeatId: 'gym', due: TODAY, cents: 2000, date: NOV_19, inBalance: false }, at(NOV_19, 12).now));
+      // Last week's went out a day late, and this statement ends before the early one.
+      const { review } = load(paid, statement([line('2030-11-16', -2000, 'Gym Zed')], { to: '2030-11-17' }));
+      expect(review).toMatchObject({ matched: 0, added: 1 });
+    });
+
+    test('another purchase of about that price is not it', () => {
+      const { review } = load(early(start, 'power', TODAY), statement([line('2030-11-20', -10300, 'Xpos Boutique Zed Magog QCCA', 'Achat point de vente')]));
+      expect(review).toMatchObject({ matched: 0, added: 1 });
+    });
+
+    test('a card payment counts once, whichever statement comes first', () => {
+      const paid = early(start, 'pay', '2030-12-05');
+      const bank = statement([line('2030-11-20', -10050, '', 'Pment Crt Cr./LDC')]);
+      const onCard = statement([line('2030-11-20', 10050, 'SCOTIABANK TRANSIT 10001 MAGOG PQ', '')], { type: 'card', opening: -50000, closing: -39950 });
+      for (const order of [[bank, onCard], [onCard, bank]]) {
+        const data = order.reduce((state, parsed, i) => load(state, parsed, `h${i}`).data, paid);
+        const { accounts, links } = summarize(data, '2030-11-21');
+        expect(accounts.map(({ balance }) => balance)).toEqual([89950, -39950]);
+        expect(links.size).toBe(1);
+      }
+      expect(summarize(load(paid, onCard).data, '2030-11-21').accounts.map(({ balance }) => balance)).toEqual([90000, -39950]);
+    });
+  });
 });

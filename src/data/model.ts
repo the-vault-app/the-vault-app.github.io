@@ -64,6 +64,8 @@ export interface Transaction {
   bankKey?: string | undefined;
   /** Set by hand: this is a payment of that repeat. Otherwise links are worked out on the fly. */
   recurringId?: Id | undefined;
+  /** "I already paid it": the date of that bill it stands for, however early it was paid. */
+  due?: ISODate | undefined;
   /** Adjustments: covers everything untracked after this day, up to `date`. */
   since?: ISODate | undefined;
   createdAt: number;

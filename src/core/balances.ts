@@ -127,10 +127,10 @@ export function walletState(wallet: Account, txs: Iterable<Transaction>): { bala
 }
 
 /** Pairs money that left one account with the same amount arriving in another, closest days first. */
-function pairUp(outs: readonly Transaction[], ins: readonly Transaction[], days: number): Map<Id, Transaction> {
+function pairUp(outs: readonly Transaction[], ins: readonly Transaction[], days: number, same = (out: Transaction, into: Transaction) => into.cents === -out.cents): Map<Id, Transaction> {
   const pairs = outs
     .flatMap((out) => ins.map((into) => ({ out, into, off: Math.abs(diffDays(out.date, into.date)) })))
-    .filter(({ out, into, off }) => into.cents === -out.cents && into.accountId !== out.accountId && off <= days)
+    .filter(({ out, into, off }) => off <= days && into.accountId !== out.accountId && same(out, into))
     .sort((a, b) => a.off - b.off);
   const paired = new Map<Id, Transaction>();
   const taken = new Set<Id>();
@@ -164,7 +164,15 @@ export function missingSides(accounts: readonly Account[], txs: readonly Transac
   const payers = accounts.filter(({ type, spendable }) => spendable && type !== 'cash');
   const onCard = (tx: Transaction) => accountOf.get(tx.accountId)?.type === 'card';
   const payments = txs.filter((tx) => tx.kind === 'transfer' && tx.merchant === 'card-payment' && accountOf.has(tx.accountId));
-  const paired = pairUp(payments.filter((tx) => tx.cents < 0 && !onCard(tx)), payments.filter((tx) => tx.cents > 0 && onCard(tx)), 5);
+  const outs = payments.filter((tx) => tx.cents < 0 && !onCard(tx));
+  const ins = payments.filter((tx) => tx.cents > 0 && onCard(tx));
+  const paired = pairUp(outs, ins, 5);
+  // You typed this one yourself, so the card's own line can be a little off.
+  const typed = outs.filter((tx) => tx.source === 'quick' && !paired.has(tx.id));
+  const taken = new Set([...paired.values()].map(({ id }) => id));
+  const near = (out: Transaction, into: Transaction) =>
+    Math.abs(into.cents + out.cents) <= Math.max(100, into.cents * 0.15) && repeats.some(({ id, debtId }) => id === out.recurringId && debtId === into.accountId);
+  for (const [id, into] of pairUp(typed, ins.filter((tx) => !taken.has(tx.id)), 5, near)) paired.set(id, into);
   const twins: Transaction[] = [];
   const cardSide = new Map(paired);
   const found = new Set([...paired.keys(), ...[...paired.values()].map(({ id }) => id)]);
