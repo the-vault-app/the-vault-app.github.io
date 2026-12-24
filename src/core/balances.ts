@@ -1,7 +1,7 @@
 import type { Account, Id, Recurring, Transaction } from '../data/model';
 import { addDays, diffDays, type ISODate } from './dates';
 import type { Cents } from './money';
-import { occurrences } from './schedule';
+import { duesOf } from './repeats';
 import type { DatedMoney } from './weekly';
 
 /** A purchase can take this many days to show up at the bank. */
@@ -67,23 +67,6 @@ export function cardState(card: Account, txs: Iterable<Transaction>, { plannedPa
   return { owed: carried + fresh, carried, fresh };
 }
 
-/** Finds which card payments are the monthly bill: the closest one to each due date. */
-export function plannedCardPayments(card: Account, txs: Iterable<Transaction>, bill: Recurring | undefined): Map<string, Cents> {
-  const planned = new Map<string, Cents>();
-  if (!bill) return planned;
-  const payments = [...txs].filter((tx) => tx.accountId === card.id && tx.kind === 'transfer' && tx.cents > 0);
-  if (!payments.length) return planned;
-  const dates = payments.map((tx) => tx.date).sort();
-  for (const due of occurrences(bill, addDays(dates[0]!, -15), addDays(dates.at(-1)!, 15))) {
-    const near = payments
-      .filter((tx) => !planned.has(tx.id) && Math.abs(diffDays(tx.date, due)) <= 15)
-      .sort((a, b) => Math.abs(diffDays(a.date, due)) - Math.abs(diffDays(b.date, due)))[0];
-    // The minimum changes a little every month. A clearly larger payment is the bill plus something extra.
-    if (near) planned.set(near.id, near.cents <= bill.cents * 1.2 ? near.cents : bill.cents);
-  }
-  return planned;
-}
-
 /** What a loan stands at after these payments, oldest first. Interest builds up by the day, so this is an estimate until the next real balance. */
 export function loanNow(loan: Account, payments: readonly DatedMoney[]): Cents {
   let owed = -loan.balance;
@@ -114,13 +97,18 @@ export function walletState(wallet: Account, txs: Iterable<Transaction>): { bala
 }
 
 /** Pairs money that left one account with the same amount arriving in another, closest days first. */
-function pairUp(outs: readonly Transaction[], ins: readonly Transaction[], days: number): Set<Id> {
+function pairUp(outs: readonly Transaction[], ins: readonly Transaction[], days: number): Map<Id, Transaction> {
   const pairs = outs
     .flatMap((out) => ins.map((into) => ({ out, into, off: Math.abs(diffDays(out.date, into.date)) })))
     .filter(({ out, into, off }) => into.cents === -out.cents && into.accountId !== out.accountId && off <= days)
     .sort((a, b) => a.off - b.off);
-  const paired = new Set<Id>();
-  for (const { out, into } of pairs) if (!paired.has(out.id) && !paired.has(into.id)) paired.add(out.id).add(into.id);
+  const paired = new Map<Id, Transaction>();
+  const taken = new Set<Id>();
+  for (const { out, into } of pairs) {
+    if (paired.has(out.id) || taken.has(into.id)) continue;
+    paired.set(out.id, into);
+    taken.add(into.id);
+  }
   return paired;
 }
 
@@ -128,30 +116,60 @@ function pairUp(outs: readonly Transaction[], ins: readonly Transaction[], days:
 export function ownTransfers(accounts: readonly Account[], txs: readonly Transaction[]): Set<Id> {
   const banks = new Set(accounts.filter(({ type }) => type === 'chequing' || type === 'savings').map(({ id }) => id));
   const open = txs.filter((tx) => banks.has(tx.accountId) && tx.categoryBy !== 'you' && tx.source === 'statement');
-  return pairUp(
+  const pairs = pairUp(
     open.filter((tx) => tx.cents < 0 && ['interac-out', 'transfer-out', 'withdrawal'].includes(tx.merchant)),
     open.filter((tx) => tx.cents > 0 && ['interac-in', 'transfer-in', 'deposit'].includes(tx.merchant)),
     3,
   );
+  return new Set([...pairs].flatMap(([out, into]) => [out, into.id]));
 }
 
-/** A card payment shows on two statements that rarely arrive together. Until both are in, this fills in the missing side. */
-export function missingSides(accounts: readonly Account[], txs: readonly Transaction[]): Transaction[] {
+/**
+ * A card payment shows on two statements that rarely arrive together. Until both are in, this fills in the missing side.
+ * Also says, for each payment on the bank side, which one it is on the card.
+ */
+export function missingSides(accounts: readonly Account[], txs: readonly Transaction[], repeats: readonly Recurring[] = []): { twins: Transaction[]; cardSide: Map<Id, Transaction> } {
   const accountOf = new Map(accounts.map((account) => [account.id, account]));
   const cards = accounts.filter(({ type }) => type === 'card');
   const payers = accounts.filter(({ type, spendable }) => spendable && type !== 'cash');
   const onCard = (tx: Transaction) => accountOf.get(tx.accountId)?.type === 'card';
   const payments = txs.filter((tx) => tx.kind === 'transfer' && tx.merchant === 'card-payment' && accountOf.has(tx.accountId));
   const paired = pairUp(payments.filter((tx) => tx.cents < 0 && !onCard(tx)), payments.filter((tx) => tx.cents > 0 && onCard(tx)), 5);
-  return payments.flatMap((tx) => {
-    if (paired.has(tx.id) || tx.cents > 0 !== onCard(tx)) return [];
+  const twins: Transaction[] = [];
+  const cardSide = new Map(paired);
+  const found = new Set([...paired.keys(), ...[...paired.values()].map(({ id }) => id)]);
+  for (const tx of payments) {
+    if (found.has(tx.id) || tx.cents > 0 !== onCard(tx)) continue;
     const sameBank = ({ bank }: Account) => bank === accountOf.get(tx.accountId)!.bank;
-    // For the bank side any account is better than none: the money did leave. A card has to be the right one.
-    const side = onCard(tx) ? (payers.find(sameBank) ?? payers[0]) : cards.find(sameBank);
-    if (!side) return [];
-    const twin: Transaction = { ...tx, id: `${tx.id}:twin`, accountId: side.id, cents: -tx.cents };
-    return isAfterBalance(side, twin) ? [twin] : [];
-  });
+    const twin = (accountId: Id): Transaction => ({ ...tx, id: `${tx.id}:twin`, accountId, cents: -tx.cents });
+    if (onCard(tx)) {
+      // Any account is better than none: the money did leave. Without one it still proves the payment.
+      const bankSide = twin((payers.find(sameBank) ?? payers[0])?.id ?? '');
+      twins.push(bankSide);
+      cardSide.set(bankSide.id, tx);
+    } else {
+      const card = cardPaidBy(tx, cards, cards.filter(sameBank), repeats);
+      if (!card) continue;
+      const side = twin(card.id);
+      twins.push(side);
+      cardSide.set(tx.id, side);
+    }
+  }
+  return { twins, cardSide };
+}
+
+/** Which card a payment went to: the one you linked it to, otherwise the one whose bill it looks like the most. */
+function cardPaidBy(tx: Transaction, cards: readonly Account[], sameBank: readonly Account[], repeats: readonly Recurring[]): Account | undefined {
+  const linked = tx.recurringId && repeats.find(({ id }) => id === tx.recurringId)?.debtId;
+  const known = cards.find(({ id }) => id === linked);
+  if (known || sameBank.length < 2) return known ?? sameBank[0];
+  const rank = (card: Account): number[] => {
+    const bill = repeats.find(({ debtId, status }) => debtId === card.id && status === 'confirmed');
+    const near = bill && duesOf(bill, addDays(tx.date, -20), addDays(tx.date, 20)).map(({ due, cents }) => ({ off: Math.abs(diffDays(due, tx.date)), exact: cents === -tx.cents }));
+    return [near?.some(({ exact }) => exact) ? 0 : 1, Math.min(99, ...(near ?? []).map(({ off }) => off)), card.balance < 0 ? 0 : 1];
+  };
+  const ranked = sameBank.map((card) => ({ card, at: rank(card) }));
+  return ranked.sort((a, b) => a.at[0]! - b.at[0]! || a.at[1]! - b.at[1]! || a.at[2]! - b.at[2]!)[0]!.card;
 }
 
 /** "Not tracked" money gets smaller as the real transactions behind it show up. Null when nothing is left of it. */

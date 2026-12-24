@@ -74,7 +74,9 @@ describe('typing a balance', () => {
     const key = `piano|${MONDAY}`;
     const after = run(data, setBalances(data, [{ accountId: 'chq', cents: 120000, pending: [key] }], at(MONDAY)));
     expect(all(after)).toEqual([]);
-    expect(balance(after, 'chq', MONDAY)).toBe(105000);
+    expect(balance(after, 'chq', MONDAY)).toBe(120000);
+    expect(summarize(after, MONDAY).week.allowance).toBe(summarize(data, MONDAY).week.allowance);
+    expect(balance(after, 'chq', '2030-11-08')).toBe(105000);
   });
 
   test('guesses which bills are not out yet from the difference', () => {
@@ -196,7 +198,7 @@ describe('repeats, loans and budgets', () => {
   });
 
   test('a bill by hand', () => {
-    const after = run(bills, addRepeat({ name: 'Assurance', cents: 9900, cadence: 'monthly', anchor: '2030-11-30', categoryId: 'car' }, at(MONDAY)));
+    const after = run(bills, addRepeat(bills, { name: 'Assurance', cents: 9900, cadence: 'monthly', anchor: '2030-11-30', categoryId: 'car' }, at(MONDAY)));
     expect([...after.recurring.values()]).toMatchObject([{ name: 'Assurance', cents: 9900, min: 9900, max: 9900, from: 'you', status: 'confirmed' }]);
   });
 
@@ -300,7 +302,7 @@ describe('dates at the end of a month', () => {
       const data = world(settings(), account({ balance: 120000 }), card, payment('2030-11-03'));
       expect(balance(data, 'chq', MONDAY)).toBe(111000);
       const after = run(data, planCardPayment(data, 'card', { cents: 9500, next: '2030-12-03' }, at(MONDAY)));
-      expect(balance(after, 'chq', MONDAY)).toBe(110500);
+      expect(balance(after, 'chq', MONDAY)).toBe(111000);
     });
   });
 });

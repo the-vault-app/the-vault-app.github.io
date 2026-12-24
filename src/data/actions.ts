@@ -1,14 +1,16 @@
 import { isAfterBalance, shrinkGap } from '../core/balances';
-import { addDays, type ISODate, isMonthEnd, maxDate, weekStartOf } from '../core/dates';
+import { addDays, type ISODate, isMonthEnd, maxDate, minDate, weekStartOf } from '../core/dates';
 import { isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
-import type { RepeatSuggestion } from '../core/repeats';
+import { openAccounts, payerIn } from '../core/payments';
+import { changeFrom, type RepeatSuggestion } from '../core/repeats';
 import { type Cadence, CADENCES, nextOccurrence, type Schedule } from '../core/schedule';
 import { freshSettings } from '../core/settings';
-import { summarize } from '../core/summary';
+import { type AccountView, summarize, type Unproven } from '../core/summary';
 import {
   type Account,
   type AccountType,
+  applyChanges,
   type BankId,
   type Budget,
   type Category,
@@ -119,6 +121,12 @@ export function guessPending(difference: Cents, bills: readonly { key: string; c
   return keys;
 }
 
+/** What an account should hold when every bill is out except these. */
+export function expectedBalance({ account, balance }: AccountView, unproven: readonly Unproven[], pending: readonly string[]): Cents {
+  const own = unproven.filter(({ accountId }) => accountId === account.id);
+  return balance - sum(own.filter(({ late }) => late).map(({ cents }) => cents)) + sum(own.filter(({ key }) => pending.includes(key)).map(({ cents }) => cents));
+}
+
 /** Less than a dollar off isn't worth a line in your history. */
 const WORTH_NOTING = 100;
 
@@ -127,12 +135,16 @@ const WORTH_NOTING = 100;
  * except when it only moved from one of these accounts to another.
  */
 export function setBalances(data: VaultData, entries: readonly TypedBalance[], { today, now }: Moment): Change[] {
-  const { accounts, settings, assumed } = summarize(data, today);
+  const { accounts, settings, unproven } = summarize(data, today);
   const weekStart = weekStartOf(today, settings.weekStartsOn);
   const changes: Change[] = [];
   const gaps: { account: Account; diff: Cents }[] = [];
-  for (const { accountId, cents, pending = [] } of entries) {
-    const view = accounts.find(({ account }) => account.id === accountId);
+  const isDebt = (id: Id) => ['card', 'loan'].includes(data.account.get(id)?.type ?? '');
+  // Debts come last: a payment that isn't out of the bank yet hasn't reached the card either.
+  let views = accounts;
+  for (const { accountId, cents, pending = [] } of [...entries.filter((entry) => !isDebt(entry.accountId)), ...entries.filter((entry) => isDebt(entry.accountId))]) {
+    if (isDebt(accountId) && views === accounts) views = summarize(applyChanges(data, changes), today).accounts;
+    const view = views.find(({ account }) => account.id === accountId);
     if (!view) continue;
     const { account } = view;
     changes.push(
@@ -148,8 +160,7 @@ export function setBalances(data: VaultData, entries: readonly TypedBalance[], {
       }),
     );
     if (account.type === 'tfsa' || account.type === 'loan') continue;
-    const held = -sum(assumed.filter((tx) => pending.some((key) => tx.id === `${key}|${accountId}`)).map((tx) => tx.cents));
-    const diff = cents - view.balance - held;
+    const diff = cents - expectedBalance(view, unproven, pending);
     if (Math.abs(diff) >= WORTH_NOTING) gaps.push({ account, diff });
   }
 
@@ -362,9 +373,18 @@ export function confirmRepeat(found: RepeatSuggestion, patch: Partial<RepeatDraf
 
 export const dismissRepeat = (found: RepeatSuggestion, moment: Moment): Change[] => [put('recurring', fromSuggestion(found, 'dismissed', moment))];
 
-export const addRepeat = (draft: RepeatDraft, { today, now }: Moment): Change[] => [
-  put('recurring', { id: newId(), status: 'confirmed', ...draft, ...monthDay(draft.cadence, draft.anchor), min: draft.cents, max: draft.cents, from: 'you', setOn: today, createdAt: now }),
-];
+/** "The next payment is today": the balance you typed today still has that money in it. */
+function dueToday(data: VaultData, repeat: Recurring, next: ISODate, { today }: Moment): Change[] {
+  const payer = payerIn(openAccounts(data.account.values()))(repeat);
+  if (next !== today || !payer?.spendable || payer.balanceFrom !== 'you' || payer.balanceDate !== today) return [];
+  return [put('account', { ...payer, pending: [...(payer.pending ?? []), `${repeat.id}|${today}`] })];
+}
+
+export function addRepeat(data: VaultData, draft: RepeatDraft, moment: Moment): Change[] {
+  const { today, now } = moment;
+  const repeat: Recurring = { id: newId(), status: 'confirmed', ...draft, ...monthDay(draft.cadence, draft.anchor), min: draft.cents, max: draft.cents, from: 'you', setOn: today, createdAt: now };
+  return [put('recurring', repeat), ...dueToday(data, repeat, draft.anchor, moment)];
+}
 
 export function editRepeat(data: VaultData, id: Id, patch: Partial<RepeatDraft>, { today }: Moment): Change[] {
   const old = data.recurring.get(id);
@@ -378,36 +398,39 @@ export function editRepeat(data: VaultData, id: Id, patch: Partial<RepeatDraft>,
     // You know better than the next statement.
     if (old.from === 'statement') next.from = 'you';
   }
-  return [put('recurring', next)];
+  if (!old.debtId) return [put('recurring', next)];
+  return [put('recurring', changeFrom(old, next, minDate(today, addDays(nextOccurrence(next, patch.anchor ?? today), -1))))];
 }
 
 /** Sets aside the monthly payment of a card. The debt itself stays out of the weekly number. */
-export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payFrom }: { cents: Cents; next: ISODate; payFrom?: Id | undefined }, { today, now }: Moment): Change[] {
+export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payFrom }: { cents: Cents; next: ISODate; payFrom?: Id | undefined }, moment: Moment): Change[] {
+  const { today, now } = moment;
   const card = data.account.get(cardId);
   if (!card || cents <= 0) return [];
   const old = [...data.recurring.values()].find(({ debtId }) => debtId === cardId);
   const planned = old?.status === 'confirmed' ? old : undefined;
   const payers = [...data.account.values()].filter(({ spendable, closed, type }) => spendable && !closed && type !== 'cash');
-  return [
-    put('recurring', {
-      id: newId(),
-      name: '',
-      createdAt: now,
-      ...old,
-      accountId: payFrom ?? old?.accountId ?? (payers.find(({ bank }) => bank === card.bank) ?? payers[0])?.id,
-      status: 'confirmed',
-      merchant: 'card-payment',
-      debtId: cardId,
-      categoryId: 'debt',
-      cadence: 'monthly',
-      ...datesOf(planned, 'monthly', today, next),
-      cents,
-      min: cents,
-      max: cents,
-      from: 'you',
-      setOn: today,
-    }),
-  ];
+  const plan: Recurring = {
+    id: newId(),
+    name: '',
+    createdAt: now,
+    ...old,
+    accountId: payFrom ?? old?.accountId ?? (payers.find(({ bank }) => bank === card.bank) ?? payers[0])?.id,
+    status: 'confirmed',
+    merchant: 'card-payment',
+    debtId: cardId,
+    categoryId: 'debt',
+    cadence: 'monthly',
+    ...datesOf(planned, 'monthly', today, next),
+    cents,
+    min: cents,
+    max: cents,
+    from: 'you',
+    setOn: today,
+    earlier: undefined,
+  };
+  if (!planned) return [put('recurring', plan), ...dueToday(data, plan, next, moment)];
+  return [put('recurring', changeFrom(planned, plan, minDate(today, addDays(next, -1))))];
 }
 
 /** One the app found is kept as dismissed, so it isn't suggested again. */
@@ -433,7 +456,7 @@ export function addLoan(data: VaultData, { name, bank, owed, apr, payment, caden
   return [
     put('account', account),
     snapshotOf(account, moment.today, -owed),
-    ...(payment > 0 ? addRepeat({ name, cents: payment, cadence, anchor: next, categoryId: 'debt', accountId: payFrom, debtId: account.id }, moment) : []),
+    ...(payment > 0 ? addRepeat(data, { name, cents: payment, cadence, anchor: next, categoryId: 'debt', accountId: payFrom, debtId: account.id }, moment) : []),
   ];
 }
 

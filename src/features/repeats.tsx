@@ -154,7 +154,7 @@ function RepeatForm({ id, found, draft }: FormProps) {
     // The dates only count as changed when you changed them, so a "last day of the month" bill stays one.
     const dates = { ...(cadence !== from?.cadence && { cadence }), ...((anchor !== firstDate || cadence !== from?.cadence) && { anchor }) };
     void act(
-      (current) => (old ? editRepeat(current, old.id, { ...values, ...dates }, now()) : found ? confirmRepeat(found, { ...values, ...dates }, now()) : addRepeat({ ...draft, ...values, cadence, anchor }, now())),
+      (current) => (old ? editRepeat(current, old.id, { ...values, ...dates }, now()) : found ? confirmRepeat(found, { ...values, ...dates }, now()) : addRepeat(current, { ...draft, ...values, cadence, anchor }, now())),
       old ? t.repeats.saved : t.repeats.added,
     ).then((saved) => saved && close());
   };

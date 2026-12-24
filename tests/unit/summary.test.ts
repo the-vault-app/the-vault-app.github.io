@@ -71,8 +71,10 @@ describe('bills', () => {
 
   test('a balance typed today already holds today\'s bill, unless you say it was not taken yet', () => {
     const due = repeat({ anchor: FRIDAY });
-    expect(viewOf(summarize(world(settings(), account(), due), FRIDAY), 'chq').balance).toBe(120000);
-    expect(viewOf(summarize(world(settings(), account({ pending: [`piano|${FRIDAY}`] }), due), FRIDAY), 'chq').balance).toBe(105000);
+    const taken = summarize(world(settings(), account(), due), FRIDAY);
+    const waiting = summarize(world(settings(), account({ pending: [`piano|${FRIDAY}`] }), due), FRIDAY);
+    expect([viewOf(taken, 'chq').balance, viewOf(waiting, 'chq').balance]).toEqual([120000, 120000]);
+    expect(waiting.week.allowance).toBe(taken.week.allowance - 15000 / 12);
   });
 
   test('a payment due in the last days of a statement but not on it is still coming', () => {

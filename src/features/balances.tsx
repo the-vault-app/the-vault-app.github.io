@@ -4,9 +4,9 @@ import { useLang } from '../app/lang';
 import { accountName, repeatName } from '../app/names';
 import { useHoldLock } from '../app/vault';
 import { diffDays } from '../core/dates';
-import { type Cents, sum } from '../core/money';
+import type { Cents } from '../core/money';
 import type { AccountView } from '../core/summary';
-import { guessPending, setBalances } from '../data/actions';
+import { expectedBalance, guessPending, setBalances } from '../data/actions';
 import type { Id } from '../data/model';
 import { Button, Disc, Section, SwitchRow, Tile } from '../ui/bits';
 import { Fields, MoneyField } from '../ui/fields';
@@ -28,21 +28,22 @@ export function BalancesSheet({ onClose }: { onClose: () => void }) {
 
   const billsOf = ({ account }: AccountView) =>
     account.spendable
-      ? summary.assumed
-          .filter((tx) => tx.accountId === account.id)
-          .map((tx) => ({ key: tx.id.slice(0, tx.id.lastIndexOf('|')), cents: -tx.cents, name: repeatName(data.recurring.get(tx.id.split('|')[0]!) ?? tx, data, t), due: tx.id.split('|')[1]! }))
-          .filter(({ key, due }) => diffDays(due, today) <= RECENT || account.pending?.includes(key))
+      ? summary.unproven
+          .filter(({ accountId, key, due }) => accountId === account.id && (diffDays(due, today) <= RECENT || account.pending?.includes(key)))
+          .map((bill) => ({ ...bill, name: repeatName(bill.repeat, data, t) }))
       : [];
   const rows = summary.accounts.map((view) => {
     const bills = billsOf(view);
     const cents = typed[view.account.id];
     // More money than expected: the missing bill probably hasn't gone out.
-    const guess = cents === undefined || cents === null ? [] : guessPending(cents - view.balance, bills);
-    const pending = bills.filter(({ key }) => notOut[key] ?? guess.includes(key));
-    return { view, bills, pending: pending.map(({ key }) => key), cents: cents === undefined ? view.balance + sum(pending.map((bill) => bill.cents)) : cents };
+    const guess =
+      cents === undefined ? bills.filter(({ late }) => late).map(({ key }) => key) : cents === null ? [] : guessPending(cents - expectedBalance(view, summary.unproven, []), bills);
+    const pending = bills.filter(({ key }) => notOut[key] ?? guess.includes(key)).map(({ key }) => key);
+    const moved = bills.some(({ key, late }) => pending.includes(key) !== late);
+    return { view, bills, pending, moved, cents: cents === undefined ? expectedBalance(view, summary.unproven, pending) : cents };
   });
   const bills = rows.flatMap((row) => row.bills.map((bill) => ({ ...bill, pending: row.pending.includes(bill.key) })));
-  const changed = rows.some(({ view, cents, pending }) => cents !== view.balance || pending.length > 0);
+  const changed = rows.some(({ view, cents, moved }) => cents !== view.balance || moved);
   const entries = rows.flatMap(({ view, cents, pending }) => (cents === null ? [] : [{ accountId: view.account.id, cents, pending }]));
 
   return (

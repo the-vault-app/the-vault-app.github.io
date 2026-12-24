@@ -95,6 +95,16 @@ export interface Budget {
   createdAt: number;
 }
 
+/** How a debt's payment was until you changed it. What was due by then keeps its day and amount. */
+export interface EarlierTerms {
+  until: ISODate;
+  cadence: Cadence;
+  anchor: ISODate;
+  day?: number | undefined;
+  cents: Cents;
+  from: Recurring['from'];
+}
+
 export interface Recurring {
   id: Id;
   status: 'confirmed' | 'dismissed';
@@ -116,6 +126,8 @@ export interface Recurring {
   from: 'found' | 'you' | 'statement';
   /** The day you last set the amount. Payments seen after it adjust the amount by themselves. */
   setOn?: ISODate | undefined;
+  /** Oldest first. */
+  earlier?: readonly EarlierTerms[] | undefined;
   createdAt: number;
 }
 

@@ -121,7 +121,7 @@ describe('several statements at once', () => {
 
 test('a bill made from a purchase knows the shop, so the next one is recognized even when the amount moves', () => {
   const data = world(settings(), account(), tx('2030-10-05', -5000, { id: 'a', merchant: 'gym zed' }), tx(MONDAY, -6000, { id: 'b', merchant: 'gym zed' }), tx(MONDAY, -5000, { id: 'c', merchant: 'zed' }));
-  const after = run(data, addRepeat({ name: 'Gym Zed', cents: 5000, cadence: 'monthly', anchor: '2030-10-05', categoryId: 'health', merchant: 'gym zed' }, at));
+  const after = run(data, addRepeat(data, { name: 'Gym Zed', cents: 5000, cadence: 'monthly', anchor: '2030-10-05', categoryId: 'health', merchant: 'gym zed' }, at));
   expect([...summarize(after, MONDAY).links.keys()].sort()).toEqual(['a', 'b']);
 });
 

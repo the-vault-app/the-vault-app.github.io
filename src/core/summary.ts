@@ -1,11 +1,12 @@
 import type { Account, Id, Recurring, Settings, Transaction, VaultData } from '../data/model';
-import { balanceOf, type CardState, cardState, isAfterBalance, loanNow, missingSides, ownTransfers, plannedCardPayments, walletState } from './balances';
+import { balanceOf, type CardState, cardState, isAfterBalance, loanNow, ownTransfers, walletState } from './balances';
 import { type BudgetStatus, budgetStatus } from './budgets';
 import { addDays, diffDays, type ISODate, maxDate, weekEndOf, weekStartOf } from './dates';
 import { isOperation } from './merchants';
 import { type Cents, sum } from './money';
 import { knownSpans, type Lasts, moneyLasts, type Pace, weeklyPace } from './pace';
-import { findRepeats, matchPayments, nextAmount, type RepeatSuggestion } from './repeats';
+import { type Bill, findPayments, firstDue, LATE_DAYS, openAccounts, payerIn, paymentBook } from './payments';
+import { duesOf, findRepeats, type RepeatSuggestion } from './repeats';
 import { cadenceDays, nextOccurrence, occurrences, perWeek, yearlyTotal } from './schedule';
 import { freshSettings } from './settings';
 import { type DatedMoney, planWeek, type WeekPlan } from './weekly';
@@ -20,13 +21,18 @@ export interface AccountView {
   age: number;
 }
 
-export interface Bill {
+export type { Bill };
+
+/** A bill your last known balance neither proves nor rules out. */
+export interface Unproven {
+  /** `repeat|date` */
+  key: string;
+  accountId: Id;
   repeat: Recurring;
   due: ISODate;
   cents: Cents;
-  /** assumed: its day has passed, so it counts as paid until a statement says otherwise. */
-  status: 'paid' | 'assumed' | 'due';
-  tx?: Transaction;
+  /** You said it isn't out yet, so it isn't taken off your balance. */
+  late: boolean;
 }
 
 export interface RepeatView {
@@ -48,9 +54,9 @@ export interface Summary {
   txs: Transaction[];
   /** Which payment belongs to which bill. */
   links: ReadonlyMap<Id, Id>;
-  /** Payments that should have gone out since the last known balances, filled in. Their id is `repeat|date|account`. */
-  assumed: Transaction[];
-  /** This week's bills and the ones after, by date, until the plan ends. */
+  /** Bills that should be out of your accounts by now. Whether they are is asked when you type a balance. */
+  unproven: Unproven[];
+  /** This week's bills and the ones after, by date, until the plan ends. Older ones only when they still have to be paid. */
   bills: Bill[];
   repeats: RepeatView[];
   suggestions: RepeatSuggestion[];
@@ -74,17 +80,13 @@ export interface Summary {
 const LEAST_WEEKS = 4;
 const PAY_WEEKS = 12;
 const FAR = 104 * 7;
-/** Payments due on a weekend or holiday show up a few days later. */
-const LATE_DAYS = 3;
-
 const newestFirst = (a: Transaction, b: Transaction) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt);
 const out = (txs: readonly Transaction[]): Cents => -sum(txs.map((tx) => tx.cents));
 
 export function summarize(data: VaultData, today: ISODate): Summary {
   const settings = data.settings.get('settings') ?? freshSettings(today);
-  const accounts = [...data.account.values()].filter((account) => !account.closed).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+  const accounts = openAccounts(data.account.values());
   const accountOf = new Map(accounts.map((account) => [account.id, account]));
-  const main = accounts.find(({ type, spendable }) => spendable && type !== 'cash') ?? accounts.find(({ spendable }) => spendable);
   const weekStart = weekStartOf(today, settings.weekStartsOn);
   const thisWeekEnd = addDays(weekStart, 6);
 
@@ -94,25 +96,27 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   const txs = stored
     .map((tx): Transaction => (moved.has(tx.id) ? { ...tx, kind: 'transfer', merchant: tx.cents < 0 ? 'transfer-out' : 'transfer-in', unsure: undefined } : tx))
     .sort(newestFirst);
-  const known = [...txs, ...missingSides(accounts, txs)];
 
   // --- Bills -----------------------------------------------------------------
   const repeats = [...data.recurring.values()].filter((repeat) => repeat.status === 'confirmed');
-  const matches = matchPayments(known, repeats);
+  const { known, matches, planned } = findPayments(accounts, txs, repeats);
   const links = new Map(matches.map(({ tx, repeatId }) => [tx.id, repeatId]));
   const matchesOf = new Map(repeats.map(({ id }) => [id, matches.filter((match) => match.repeatId === id)]));
-  const paidOn = (repeat: Recurring, due: ISODate) => matchesOf.get(repeat.id)!.find((match) => match.due === due)?.tx;
-  const amounts = new Map(repeats.map((repeat) => [repeat.id, nextAmount(repeat, matchesOf.get(repeat.id)!.map(({ tx }) => tx))]));
-  const amountOf = (repeat: Recurring) => amounts.get(repeat.id)!;
-  const payerOf = (repeat: Recurring) => (repeat.accountId && accountOf.get(repeat.accountId)) || main;
+  const payerOf = payerIn(accounts);
+  const batches = [...data.import.values()];
+  const { paidOn, amountOf, past, countsFrom } = paymentBook({ accounts, repeats, matches, batches, payerOf, today });
 
   // Bills whose day has passed count as paid, until a statement or a new balance says otherwise.
+  const oldest = accounts.reduce((date, { balanceDate }) => (balanceDate < date ? balanceDate : date), weekStart);
+  const passed = repeats.flatMap((repeat) => past(repeat, addDays(oldest, -LATE_DAYS)));
   const assumed: Transaction[] = [];
-  const assume = (repeat: Recurring, account: Account, due: ISODate, cents: Cents) =>
+  const unproven: Unproven[] = [];
+  const loanPayments: (DatedMoney & { loan: Id })[] = [];
+  const assume = ({ repeat, due }: Bill, account: Account, date: ISODate, cents: Cents) =>
     assumed.push({
       id: `${repeat.id}|${due}|${account.id}`,
       accountId: account.id,
-      date: maxDate(due, addDays(account.balanceDate, 1)),
+      date,
       cents,
       kind: repeat.debtId && accountOf.get(repeat.debtId)?.type === 'card' ? 'transfer' : 'expense',
       name: repeat.name,
@@ -122,40 +126,39 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       source: 'statement',
       createdAt: 0,
     });
-  for (const repeat of repeats) {
+  for (const bill of passed) {
+    const { repeat, due, cents, status } = bill;
     const payer = payerOf(repeat);
-    if (payer) {
-      const late = payer.balanceFrom === 'statement' ? LATE_DAYS : 0;
-      const since = maxDate(repeat.anchor, addDays(payer.balanceDate, 1 - late));
-      const held = (payer.pending ?? []).filter((key) => key.startsWith(`${repeat.id}|`)).map((key) => key.slice(repeat.id.length + 1));
-      for (const due of new Set([...held, ...occurrences(repeat, since, today)])) if (!paidOn(repeat, due)) assume(repeat, payer, due, -amountOf(repeat));
+    const debt = repeat.debtId ? accountOf.get(repeat.debtId) : undefined;
+    if (status !== 'assumed' && status !== 'late') continue;
+    const date = countsFrom(bill);
+    if (payer && (status === 'late' || date > payer.balanceDate)) {
+      unproven.push({ key: `${repeat.id}|${due}`, accountId: payer.id, repeat, due, cents, late: status === 'late' });
+      if (status === 'assumed') assume(bill, payer, date, -cents);
     }
-    const card = repeat.debtId ? accountOf.get(repeat.debtId) : undefined;
-    if (card?.type === 'card') {
-      for (const due of occurrences(repeat, maxDate(repeat.anchor, addDays(card.balanceDate, 1)), today)) if (!paidOn(repeat, due)) assume(repeat, card, due, amountOf(repeat));
+    if (debt && status === 'assumed' && date > debt.balanceDate) {
+      if (debt.type === 'loan') loanPayments.push({ loan: debt.id, date, cents });
+      else assume(bill, debt, date, cents);
     }
   }
+  for (const { repeatId, tx } of matches) {
+    const loan = accountOf.get(data.recurring.get(repeatId)!.debtId ?? '');
+    if (loan?.type === 'loan' && tx.date > loan.balanceDate) loanPayments.push({ loan: loan.id, date: tx.date, cents: -tx.cents });
+  }
+  const plannedPayments = new Map([...planned, ...assumed.filter(({ cents }) => cents > 0).map(({ id, cents }) => [id, cents] as const)]);
   const all = [...known, ...assumed];
 
   // --- Balances today --------------------------------------------------------
-  const billFor = (account: Account) => repeats.find((repeat) => repeat.debtId === account.id);
-  const loanPayments = (loan: Account): DatedMoney[] => {
-    const bill = billFor(loan);
-    if (!bill) return [];
-    const paid = matchesOf.get(bill.id)!.filter(({ tx }) => tx.date > loan.balanceDate).map(({ tx }) => ({ date: tx.date, cents: -tx.cents }));
-    const expected = occurrences(bill, maxDate(bill.anchor, addDays(loan.balanceDate, 1)), today).filter((due) => !paidOn(bill, due));
-    return [...paid, ...expected.map((date) => ({ date, cents: amountOf(bill) }))].sort((a, b) => (a.date < b.date ? -1 : 1));
-  };
   const wallets = new Map(accounts.filter(({ type }) => type === 'cash').map((account) => [account.id, walletState(account, all)]));
   const views = accounts.map((account): AccountView => {
     const age = diffDays(account.balanceDate, today);
     if (account.type === 'loan') {
-      const payments = loanPayments(account);
+      const payments = loanPayments.filter(({ loan }) => loan === account.id).sort((a, b) => (a.date < b.date ? -1 : 1));
       return { account, balance: loanNow(account, payments), estimated: payments.length > 0, age };
     }
     const estimated = all.some((tx) => tx.accountId === account.id && isAfterBalance(account, tx));
     if (account.type === 'card') {
-      const card = cardState(account, all, { plannedPayments: plannedCardPayments(account, all, billFor(account)) });
+      const card = cardState(account, all, { plannedPayments });
       return { account, balance: -card.owed, estimated, card, age };
     }
     return { account, balance: wallets.get(account.id)?.balance ?? balanceOf(account, all), estimated, age };
@@ -194,7 +197,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
 
   // --- Pay -------------------------------------------------------------------
   const pay = settings.mode === 'pay' ? settings.pay : undefined;
-  const payAccount = (pay?.accountId && accountOf.get(pay.accountId)) || main;
+  const payAccount = payerOf(pay ?? {});
   const payDates = pay ? occurrences(pay, maxDate(addDays(today, -6), settings.modeSince), addDays(today, FAR)) : [];
   const paid = new Set<ISODate>();
   for (const tx of txs.filter((income) => income.kind === 'income' && income.incomeType === 'pay' && diffDays(income.date, today) <= 10)) {
@@ -213,11 +216,12 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       ? addDays(thisWeekEnd, (PAY_WEEKS - 1) * 7)
       : maxDate(weekEndOf(settings.target, settings.weekStartsOn), addDays(thisWeekEnd, (LEAST_WEEKS - 1) * 7));
   const upcoming = repeats.flatMap((repeat) =>
-    occurrences(repeat, maxDate(repeat.anchor, addDays(today, 1)), addDays(today, FAR))
-      .filter((due) => !paidOn(repeat, due))
-      .map((due) => ({ repeat, due, cents: amountOf(repeat) })),
+    duesOf(repeat, maxDate(firstDue(repeat), addDays(today, 1)), addDays(today, FAR))
+      .filter(({ due }) => !paidOn(repeat, due))
+      .map(({ due }) => ({ repeat, due, cents: amountOf(repeat) })),
   );
-  const toPay: DatedMoney[] = upcoming.map(({ due, cents }) => ({ date: due, cents }));
+  const late = passed.filter(({ status }) => status === 'late');
+  const toPay: DatedMoney[] = [...late, ...upcoming].map(({ due, cents }) => ({ date: due, cents }));
 
   let cap: Cents | null = null;
   let payTooLow = false;
@@ -249,7 +253,6 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   });
 
   // --- Learning from history -------------------------------------------------
-  const batches = [...data.import.values()];
   const spans = new Map(
     accounts.filter(({ spendable, type }) => spendable || type === 'card').map(({ id }) => [id, knownSpans(id, batches, data.snapshot.values())] as const),
   );
@@ -274,14 +277,9 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     accounts: views,
     txs,
     links,
-    assumed,
+    unproven,
     bills: [
-      ...repeats.flatMap((repeat): Bill[] =>
-        occurrences(repeat, maxDate(repeat.anchor, weekStart), today).map((due) => {
-          const tx = paidOn(repeat, due);
-          return tx ? { repeat, due, cents: -tx.cents, status: 'paid', tx } : { repeat, due, cents: amountOf(repeat), status: 'assumed' };
-        }),
-      ),
+      ...passed.filter(({ due, status }) => due >= weekStart || status === 'late'),
       ...upcoming.filter(({ due }) => due <= until).map((bill): Bill => ({ ...bill, status: 'due' })),
     ].sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : b.cents - a.cents)),
     repeats: repeats

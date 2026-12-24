@@ -31,7 +31,7 @@ export function nudges(data: VaultData, summary: Summary, now: number): Nudge[] 
 
   if (week.short && spending.length) {
     const { date, cents } = week.short;
-    found.push({ id: 'short', date, cents, bill: bills.filter((bill) => bill.status === 'due' && bill.due === date)[0] ?? null });
+    found.push({ id: 'short', date, cents, bill: bills.find(({ status, due }) => (status === 'due' && due === date) || (status === 'late' && date === today)) ?? null });
   }
   if (payday) found.push({ id: 'payday', ...payday });
   if (spending.length && settings.checkedWeek !== week.start) {

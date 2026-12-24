@@ -25,7 +25,7 @@ export function WhySheet({ onClose }: { onClose: () => void }) {
   const { money: has, week, until, payTooLow } = summary;
   const { limit } = week;
   const off = (cents: number) => money(-cents, { sign: 'always' });
-  const bills = summary.bills.filter(({ status, due }) => status === 'due' && due <= limit.date);
+  const bills = summary.bills.filter(({ status, due }) => (status === 'due' || status === 'late') && due <= limit.date);
   const each = Math.max(0, Math.floor((week.base + limit.pay - limit.bills - limit.savings) / limit.weeks));
   const carried = sum(summary.accounts.map(({ card }) => card?.carried ?? 0));
   const day = date(limit.date);

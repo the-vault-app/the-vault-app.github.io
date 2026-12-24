@@ -1,8 +1,9 @@
-import { cardState, plannedCardPayments, POSTING_DAYS, shrinkGap } from '../core/balances';
+import { cardState, POSTING_DAYS, shrinkGap } from '../core/balances';
 import { addDays, diffDays, type ISODate } from '../core/dates';
 import { type Identity, identify, isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
-import { linkRepeats } from '../core/repeats';
+import { findPayments, openAccounts } from '../core/payments';
+import { changeFrom, linkRepeats } from '../core/repeats';
 import { fold } from '../core/text';
 import { deleteAccount } from '../data/actions';
 import {
@@ -262,7 +263,10 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
   }
 
   const oldBill = [...data.recurring.values()].find((bill) => bill.debtId === account.id);
-  const updated = nextAccount(statement, account, !existing, [...mine, ...fresh, ...lines.filter((l) => l.status === 'matched').map((l) => l.tx)], oldBill, at);
+  const after = applyChanges(data, changes);
+  const confirmedBills = [...data.recurring.values()].filter(({ status }) => status === 'confirmed');
+  const { planned } = findPayments(openAccounts([...data.account.values(), ...(existing ? [] : [account])]), [...after.transaction.values()], confirmedBills);
+  const updated = nextAccount(statement, account, !existing, [...after.transaction.values()], planned, at);
   changes.push(put('account', updated));
   for (const snapshot of snapshotsOf(statement, account.id)) if (!data.snapshot.has(snapshot.id)) changes.push(put('snapshot', snapshot));
 
@@ -304,7 +308,7 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
 }
 
 /** Moves the known balance to the end of the statement, unless you typed a newer one. */
-function nextAccount(statement: ParsedStatement, account: Account, isNew: boolean, txs: Transaction[], bill: Recurring | undefined, at: number): Account {
+function nextAccount(statement: ParsedStatement, account: Account, isNew: boolean, txs: Transaction[], plannedPayments: ReadonlyMap<string, Cents>, at: number): Account {
   const facts: Partial<Account> = {
     ...(statement.last4 && { last4: statement.last4 }),
     ...(statement.apr !== undefined && { apr: statement.apr }),
@@ -317,7 +321,7 @@ function nextAccount(statement: ParsedStatement, account: Account, isNew: boolea
       ? undefined
       : isNew || account.balanceDate > statement.to
         ? Math.max(0, owed)
-        : Math.max(0, Math.min(owed, cardState(account, txs, { plannedPayments: plannedCardPayments(account, txs, bill), until: statement.to }).carried));
+        : Math.max(0, Math.min(owed, cardState(account, txs, { plannedPayments, until: statement.to }).carried));
   return {
     ...account,
     ...facts,
@@ -339,7 +343,9 @@ function cardBill(statement: ParsedStatement, card: Account, old: Recurring | un
   if (!minPayment || !dueDate || old?.status === 'dismissed') return null;
   if (old) {
     if (old.from !== 'statement' || old.anchor >= dueDate) return null;
-    return { ...old, cents: minPayment, min: Math.min(old.min, minPayment), max: Math.max(old.max, minPayment), anchor: dueDate, day: undefined };
+    const next = { ...old, cents: minPayment, min: Math.min(old.min, minPayment), max: Math.max(old.max, minPayment), anchor: dueDate, day: undefined };
+    // Everything due after the statement ended is on this one now.
+    return changeFrom(old, next, statement.to);
   }
   const spendable = [...accounts].filter((a) => a.spendable && !a.closed && a.type !== 'cash');
   return {

@@ -1,0 +1,121 @@
+import type { Account, Id, ImportBatch, Recurring, Transaction } from '../data/model';
+import { missingSides } from './balances';
+import { addDays, type ISODate, maxDate } from './dates';
+import type { Cents } from './money';
+import { knownSpans } from './pace';
+import { duesOf, matchPayments, nextAmount, type PaymentMatch } from './repeats';
+
+/** Payments due on a weekend or holiday show up a few days later. */
+export const LATE_DAYS = 3;
+
+/** One date of a bill, and what happened to it. */
+export interface Bill {
+  repeat: Recurring;
+  due: ISODate;
+  cents: Cents;
+  /**
+   * paid: a transaction proves it.
+   * assumed: its day has passed, so it counts as paid until a statement says otherwise.
+   * late: you said it isn't out yet, so it is still to be paid.
+   * missing: the statement for that day doesn't have it. It brings no debt down.
+   * due: still to come.
+   */
+  status: 'paid' | 'assumed' | 'late' | 'missing' | 'due';
+  tx?: Transaction;
+}
+
+export interface Payments {
+  /** Every transaction, with the missing side of each card payment filled in. */
+  known: Transaction[];
+  matches: PaymentMatch[];
+  /** The part of each payment on a card that is the planned monthly one. The rest covers new purchases first. */
+  planned: ReadonlyMap<Id, Cents>;
+}
+
+/** Finds the payments of every bill once, so every account and every screen agrees on them. */
+export function findPayments(accounts: readonly Account[], txs: readonly Transaction[], repeats: readonly Recurring[]): Payments {
+  const { twins, cardSide } = missingSides(accounts, txs, repeats);
+  const known = [...txs, ...twins];
+  const matches = matchPayments(known, repeats, new Map([...cardSide].map(([id, tx]) => [id, tx.accountId])));
+  const planned = new Map<Id, Cents>();
+  const byId = new Map(repeats.map((repeat) => [repeat.id, repeat]));
+  for (const { repeatId, due, tx } of matches) {
+    const side = cardSide.get(tx.id);
+    const repeat = byId.get(repeatId)!;
+    if (!side || side.accountId !== repeat.debtId) continue;
+    const { cents, from } = duesOf(repeat, due, due)[0] ?? repeat;
+    // The minimum changes a little every month. An amount you chose is exact: anything more is on top.
+    planned.set(side.id, side.cents <= (from === 'statement' ? cents * 1.2 : cents) ? side.cents : cents);
+  }
+  return { known, matches, planned };
+}
+
+interface BookInput {
+  accounts: readonly Account[];
+  /** Confirmed bills only. */
+  repeats: readonly Recurring[];
+  matches: readonly PaymentMatch[];
+  batches: Iterable<ImportBatch>;
+  payerOf: (repeat: Recurring) => Account | undefined;
+  today: ISODate;
+}
+
+export interface Book {
+  paidOn: (repeat: Recurring, due: ISODate) => Transaction | undefined;
+  /** What the next payment should be. */
+  amountOf: (repeat: Recurring) => Cents;
+  /** The bills of these days up to today, oldest first. */
+  past: (repeat: Recurring, from: ISODate, to?: ISODate) => Bill[];
+  /** The day an assumed payment counts from: never before a balance that didn't hold it yet. */
+  countsFrom: (bill: Bill) => ISODate;
+}
+
+/** Says for every date of every bill whether it was paid, and where that shows. */
+export function paymentBook({ accounts, repeats, matches, batches, payerOf, today }: BookInput): Book {
+  const imports = [...batches];
+  const read = new Map(accounts.map(({ id }) => [id, knownSpans(id, imports, [])]));
+  const typeOf = new Map(accounts.map(({ id, type }) => [id, type]));
+  const paid = new Map(matches.map(({ repeatId, due, tx }) => [`${repeatId}|${due}`, tx]));
+  const amounts = new Map(repeats.map((repeat) => [repeat.id, nextAmount(repeat, matches.filter(({ repeatId }) => repeatId === repeat.id).map(({ tx }) => tx))]));
+
+  const paidOn = (repeat: Recurring, due: ISODate) => paid.get(`${repeat.id}|${due}`);
+  const amountOf = (repeat: Recurring) => amounts.get(repeat.id)!;
+  const covered = (accountId: Id | undefined, due: ISODate) => !!accountId && !!read.get(accountId)?.some((span) => span.from <= due && addDays(due, LATE_DAYS) <= span.to);
+  const waits = (repeat: Recurring, due: ISODate) => !!payerOf(repeat)?.pending?.includes(`${repeat.id}|${due}`);
+
+  const statusOf = (repeat: Recurring, due: ISODate): Bill['status'] => {
+    const payer = payerOf(repeat);
+    if (payer && waits(repeat, due)) return today <= addDays(payer.balanceDate, LATE_DAYS) ? 'late' : 'assumed';
+    // Loans have no statements. A card has, and the payment should be on that one too.
+    if (covered(payer?.id, due) || (repeat.debtId && typeOf.get(repeat.debtId) === 'card' && covered(repeat.debtId, due))) return 'missing';
+    return 'assumed';
+  };
+
+  return {
+    paidOn,
+    amountOf,
+    past: (repeat, from, to = today) =>
+      duesOf(repeat, maxDate(from, firstDue(repeat)), to < today ? to : today).map(({ due, cents, earlier }) => {
+        const tx = paidOn(repeat, due);
+        return tx ? { repeat, due, cents: -tx.cents, status: 'paid', tx } : { repeat, due, cents: earlier ? cents : amountOf(repeat), status: statusOf(repeat, due) };
+      }),
+    countsFrom: ({ repeat, due }) => {
+      const payer = payerOf(repeat);
+      if (!payer) return due;
+      const lastDays = payer.balanceFrom === 'statement' && due > addDays(payer.balanceDate, -LATE_DAYS);
+      return lastDays || waits(repeat, due) ? maxDate(due, addDays(payer.balanceDate, 1)) : due;
+    },
+  };
+}
+
+/** Where a bill is paid from: the account it names, otherwise your main one. `accounts` in the order you see them. */
+export const payerIn = (accounts: readonly Account[]) => {
+  const main = accounts.find(({ type, spendable }) => spendable && type !== 'cash') ?? accounts.find(({ spendable }) => spendable);
+  return ({ accountId }: Pick<Recurring, 'accountId'>): Account | undefined => accounts.find(({ id }) => id === accountId) ?? main;
+};
+
+/** The accounts still in use, in the order you see them. */
+export const openAccounts = (accounts: Iterable<Account>): Account[] => [...accounts].filter(({ closed }) => !closed).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+
+/** A bill has no dates before the first one it was given. */
+export const firstDue = ({ earlier, anchor }: Recurring): ISODate => earlier?.[0]?.anchor ?? anchor;

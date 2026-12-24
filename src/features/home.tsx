@@ -108,7 +108,7 @@ function LastsTile() {
 function NextBill() {
   const { data, summary, today, open } = useApp();
   const { t, money, dollars, near } = useLang();
-  const due = summary.bills.find(({ status }) => status === 'due');
+  const due = summary.bills.find(({ status }) => status === 'due' || status === 'late');
   const later = summary.repeats[0];
   const bill = due ?? (later && { repeat: later.repeat, cents: later.cents, due: later.next });
   const amount = bill && (bill.cents % 100 ? money(bill.cents) : dollars(bill.cents));
