@@ -166,12 +166,15 @@ export function missingSides(accounts: readonly Account[], txs: readonly Transac
   const payments = txs.filter((tx) => tx.kind === 'transfer' && tx.merchant === 'card-payment' && accountOf.has(tx.accountId));
   const outs = payments.filter((tx) => tx.cents < 0 && !onCard(tx));
   const ins = payments.filter((tx) => tx.cents > 0 && onCard(tx));
-  const paired = pairUp(outs, ins, 5);
+  // A payment you said was for one card isn't the same amount arriving on another.
+  const debtOf = new Map(repeats.map(({ id, debtId }) => [id, debtId]));
+  const meant = (out: Transaction) => debtOf.get(out.recurringId ?? '');
+  const paired = pairUp(outs, ins, 5, (out, into) => into.cents === -out.cents && (meant(out) ?? into.accountId) === into.accountId);
   // You typed this one yourself, so the card's own line can be a little off.
   const typed = outs.filter((tx) => tx.source === 'quick' && !paired.has(tx.id));
   const taken = new Set([...paired.values()].map(({ id }) => id));
   const near = (out: Transaction, into: Transaction) =>
-    Math.abs(into.cents + out.cents) <= Math.max(100, into.cents * 0.15) && repeats.some(({ id, debtId }) => id === out.recurringId && debtId === into.accountId);
+    Math.abs(into.cents + out.cents) <= Math.max(100, into.cents * 0.15) && meant(out) === into.accountId;
   for (const [id, into] of pairUp(typed, ins.filter((tx) => !taken.has(tx.id)), 5, near)) paired.set(id, into);
   const twins: Transaction[] = [];
   const cardSide = new Map(paired);

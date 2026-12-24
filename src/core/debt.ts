@@ -44,6 +44,12 @@ export const interestFor = (owed: Cents, apr: number | undefined, days: number):
 /** What a bank asks each month in Quebec: 5% of what you owe, at least $10. */
 export const minimumOf = (owed: Cents): Cents => Math.max(0, Math.min(owed, Math.max(1000, Math.round(owed * 0.05))));
 
+/** What really goes out when `all` is owed: never more, and a few dollars left over aren't worth another payment. */
+export function payPart(all: Cents, planned: Cents): Cents {
+  const cents = Math.min(all, planned);
+  return all - cents <= Math.min(1000, cents * 0.05) ? all : cents;
+}
+
 /** Follows a debt payment by payment until nothing is left. New purchases aren't part of it. */
 export function payOff({ owed, accrued = 0, since, apr, from, now = [], dues, amount }: DebtInput): Payoff {
   const payments: DebtPayment[] = [];
@@ -53,13 +59,10 @@ export function payOff({ owed, accrued = 0, since, apr, from, now = [], dues, am
     accrued = 0;
     since = date;
     const all = owed + part;
-    const cents = Math.min(all, planned(all));
-    const left = all - cents;
-    // A few dollars left over aren't worth another payment.
-    const last = left <= Math.min(1000, cents * 0.05);
-    owed = last ? 0 : left;
+    const cents = payPart(all, planned(all));
+    owed = all - cents;
     interest += part;
-    payments.push({ date, cents: last ? all : cents, interest: part, left: owed });
+    payments.push({ date, cents, interest: part, left: owed });
   };
   if (owed <= 0) return { payments, interest, ends: null };
   for (const cents of now) if (owed > 0) pay(from, () => cents);

@@ -66,6 +66,8 @@ export interface Transaction {
   recurringId?: Id | undefined;
   /** "I already paid it": the date of that bill it stands for, however early it was paid. */
   due?: ISODate | undefined;
+  /** The part of a card payment that was the monthly one. The rest was for new purchases. */
+  planned?: Cents | undefined;
   /** Adjustments: covers everything untracked after this day, up to `date`. */
   since?: ISODate | undefined;
   createdAt: number;
@@ -152,6 +154,8 @@ export interface ImportBatch {
   /** What the import replaced, so it can be undone. */
   replaced: Transaction[];
   accountBefore: Account | null;
+  /** The card payment it set up or moved to the next month, and what was there before. */
+  bill?: { before: Recurring | null; after: Recurring } | undefined;
 }
 
 export interface BalanceSnapshot {

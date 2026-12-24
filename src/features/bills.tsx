@@ -300,7 +300,7 @@ function PaidForm({ bill, cents: usual }: { bill: Bill; cents: Cents }) {
   const missing = !(cents && cents > 0);
   const save = (inBalance: boolean) => {
     if (missing) return;
-    void act((data) => payBill(data, { repeatId: bill.repeat.id, due: bill.due, cents, date, inBalance }, now().now), t.bills.counted).then((saved) => saved && close());
+    void act((data) => payBill(data, { repeatId: bill.repeat.id, due: bill.due, cents, planned: bill.cents, date, inBalance }, now().now), t.bills.counted).then((saved) => saved && close());
   };
   return (
     <div className="stack">

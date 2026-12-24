@@ -2,11 +2,11 @@ import type { Account, Id, Recurring, Settings, Transaction, VaultData } from '.
 import { type Accrued, balanceOf, type CardState, followCard, followLoan, isAfterBalance, ownTransfers, walletState } from './balances';
 import { type BudgetStatus, budgetStatus } from './budgets';
 import { addDays, diffDays, type ISODate, maxDate, minDate, weekEndOf, weekStartOf } from './dates';
-import { type DebtPayment, interestFor, minimumOf, payOff, type Payoff } from './debt';
+import { type DebtPayment, interestFor, minimumOf, payOff, type Payoff, payPart } from './debt';
 import { isOperation } from './merchants';
 import { type Cents, sum } from './money';
 import { knownSpans, type Lasts, moneyLasts, type Pace, weeklyPace } from './pace';
-import { type Bill, findPayments, firstDue, LATE_DAYS, openAccounts, payerIn, paymentBook } from './payments';
+import { type Bill, findPayments, firstDue, LATE_DAYS, openAccounts, payerIn, paymentBook, waitingIn } from './payments';
 import { duesOf, findRepeats, type RepeatSuggestion } from './repeats';
 import { cadenceDays, nextOccurrence, occurrences, perWeek, yearlyTotal } from './schedule';
 import { freshSettings } from './settings';
@@ -140,7 +140,8 @@ export function summarize(data: VaultData, today: ISODate): Summary {
 
   // Bills whose day has passed count as paid, until a statement or a new balance says otherwise.
   const oldest = accounts.reduce((date, { balanceDate }) => (balanceDate < date ? balanceDate : date), weekStart);
-  const followedFrom = addDays(oldest, -LATE_DAYS);
+  // A bill that isn't out yet stays, however long ago it was due.
+  const followedFrom = accounts.flatMap(waitingIn).map((key) => key.slice(key.lastIndexOf('|') + 1)).reduce(minDate, addDays(oldest, -LATE_DAYS));
   const passed: Bill[] = [];
   const assumed: Transaction[] = [];
   const unproven: Unproven[] = [];
@@ -151,7 +152,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   }
   const plannedPayments = new Map(planned);
   /** A card's old debt or a loan on a day, with the interest that isn't in it yet. */
-  const debtOn = (debt: Account, until: ISODate): Accrued => {
+  const debtOn = (debt: Account, until: ISODate): Accrued & { fresh?: Cents } => {
     if (debt.type === 'loan') {
       const paid = loanPayments.filter(({ loan, date }) => loan === debt.id && date <= until);
       return followLoan(debt, paid.sort((a, b) => (a.date < b.date ? -1 : 1)));
@@ -172,6 +173,14 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       source: 'statement',
       createdAt: 0,
     });
+  /** What the statement asks for a date, on top of the purchases you'll pay anyway and what was paid since it came. */
+  const askedFor = ({ id, type, minPayment, dueDate }: Account, due: ISODate, fresh = 0): Cents => {
+    if (type !== 'card' || !minPayment || !dueDate || Math.abs(diffDays(due, dueDate)) > 15) return 0;
+    const closed = batches.filter(({ accountId, to }) => accountId === id && to < dueDate).map(({ to }) => to).sort().at(-1) ?? addDays(dueDate, -21);
+    if (due <= closed) return 0;
+    const paidSince = sum([...known, ...assumed].filter((tx) => tx.accountId === id && tx.kind === 'transfer' && tx.cents > 0 && tx.date > closed).map(({ cents }) => cents));
+    return minPayment - paidSince - Math.max(0, fresh);
+  };
   for (const bill of repeats.flatMap((repeat) => past(repeat, followedFrom)).sort((a, b) => (a.due < b.due ? -1 : 1))) {
     const { repeat, due, status } = bill;
     const payer = payerOf(repeat);
@@ -180,9 +189,9 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     let { cents } = bill;
     if (debt && (status === 'late' || (status === 'assumed' && date > debt.balanceDate))) {
       // The last payment is only what is left, and after it there are none.
-      const { bearing, accrued, since } = debtOn(debt, date);
+      const { bearing, accrued, since, fresh } = debtOn(debt, date);
       const all = bearing && bearing + Math.round(accrued + interestFor(bearing, debt.apr, Math.max(0, diffDays(since, date))));
-      cents = Math.min(bill.shrinks ? minimumOf(all) : cents, all);
+      cents = payPart(all, Math.max(bill.shrinks ? minimumOf(all) : cents, askedFor(debt, due, fresh)));
       if (!cents) continue;
     }
     passed.push({ ...bill, cents });
@@ -239,16 +248,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     const whole = card?.owed ?? owed;
     if (!repeat || !bearing) return { account, owed, whole, repeat, plan: null, next: null, payoff: null, needsRate, raised: null };
     const missed = late.filter((bill) => bill.repeat === repeat).map(({ cents }) => cents);
-    const { minPayment, dueDate } = account;
-    const asks = account.type === 'card' && minPayment && dueDate && dueDate > today ? { cents: minPayment, by: dueDate } : null;
     let raised: DebtView['raised'] = null;
-    /** What the statement asks on top of the purchases you'll pay anyway and what you already paid since it came. */
-    const floor = (due: ISODate): Cents => {
-      if (!asks || Math.abs(diffDays(due, asks.by)) > 15) return 0;
-      const closed = batches.filter(({ accountId, to }) => accountId === account.id && to < asks.by).map(({ to }) => to).sort().at(-1) ?? addDays(asks.by, -21);
-      const paidSince = sum(known.filter((tx) => tx.accountId === account.id && tx.kind === 'transfer' && tx.cents > 0 && tx.date > closed).map(({ cents }) => cents));
-      return asks.cents - paidSince - Math.max(0, card?.fresh ?? 0);
-    };
     const payoff = payOff({
       owed: bearing,
       accrued,
@@ -260,8 +260,8 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       amount: (due, all) => {
         // The bank's minimum shrinks with the debt. The one it printed goes first.
         const planned = repeat.from === 'statement' && due > repeat.anchor ? minimumOf(all) : amountOf(repeat);
-        const least = Math.min(all, floor(due));
-        if (least > planned && asks) raised = { due, asked: asks.cents };
+        const least = Math.min(all, askedFor(account, due, card?.fresh));
+        if (least > planned) raised = { due, asked: account.minPayment! };
         return Math.max(planned, least);
       },
     });

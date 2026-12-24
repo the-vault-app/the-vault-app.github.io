@@ -344,6 +344,8 @@ export interface PaidBill {
   due: ISODate;
   /** Always positive. */
   cents: Cents;
+  /** On a card: the monthly payment in it. The rest is for new purchases. */
+  planned?: Cents | undefined;
   /** The day you paid. */
   date: ISODate;
   /** The money was already gone from the balance you typed. */
@@ -351,7 +353,7 @@ export interface PaidBill {
 }
 
 /** "I already paid it." The bank's own line takes its place when the statement comes. */
-export function payBill(data: VaultData, { repeatId, due, cents, date, inBalance }: PaidBill, now: number): Change[] {
+export function payBill(data: VaultData, { repeatId, due, cents, planned, date, inBalance }: PaidBill, now: number): Change[] {
   const repeat = data.recurring.get(repeatId);
   const payer = repeat && payerIn(openAccounts(data.account.values()))(repeat);
   if (!repeat || !payer || cents <= 0) return [];
@@ -369,6 +371,7 @@ export function payBill(data: VaultData, { repeatId, due, cents, date, inBalance
     source: 'quick',
     recurringId: repeatId,
     due,
+    ...(planned !== undefined && repeat.merchant === 'card-payment' && { planned }),
     createdAt: inBalance ? payer.balanceAt - 1 : now,
   };
   return [put('transaction', tx), ...explain(data, payer, tx)];

@@ -45,6 +45,7 @@ export interface StatementReview {
   /** Card statements print a payment and a due date: offered as a monthly bill. */
   bill: Recurring | null;
   billIsNew: boolean;
+  billBefore: Recurring | null;
   batch: ImportBatch;
   changes: Change[];
 }
@@ -121,6 +122,8 @@ function confirmedBy(all: readonly ParsedLine[], account: Account, data: VaultDa
       const late = diffDays(tx.date, line.date);
       // You may say it days after paying, but last week's payment of a weekly bill is another one.
       const early = Math.min(LATE_DAYS, Math.floor(cadenceDays(bill.cadence) / 7));
+      // On another account than the one you said, a price that fits isn't enough.
+      if (tx.accountId !== account.id && who.get(line) !== bill.merchant) return false;
       return late >= -early && late <= POSTING_DAYS && provesPayment(bill, tx.cents, { cents: line.cents, merchant: who.get(line)! });
     },
   );
@@ -245,6 +248,7 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
         note: quick.note,
         recurringId: quick.recurringId,
         due: quick.due,
+        planned: quick.planned,
         createdAt: quick.createdAt,
       };
       return { status: 'matched', tx: merged, ...(quick.cents !== line.cents && { typed: quick.cents }) };
@@ -321,6 +325,7 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     matched: batch.matched,
     bill,
     billIsNew: !!bill && !oldBill,
+    billBefore: oldBill ?? null,
     batch,
     changes,
   };
@@ -388,8 +393,12 @@ function cardBill(statement: ParsedStatement, card: Account, old: Recurring | un
 }
 
 /** The changes to save once you agree. The card payment is only added if you leave it ticked. */
-export const saveReview = (review: StatementReview, { withBill = true } = {}): Change[] =>
-  withBill && review.bill ? [...review.changes, put('recurring', review.bill)] : review.changes;
+export function saveReview({ changes, batch, bill, billBefore }: StatementReview, { withBill = true } = {}): Change[] {
+  if (!withBill || !bill) return changes;
+  return [...changes.map((change) => (change.kind === 'import' ? put('import', { ...batch, bill: { before: billBefore, after: bill } }) : change)), put('recurring', bill)];
+}
+
+const same = (a: Recurring | null | undefined, b: Recurring | null | undefined): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 export interface StatementFile {
   hash: string;
@@ -416,6 +425,10 @@ export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
   for (const tx of data.transaction.values()) if (tx.importId === id) changes.push(drop('transaction', tx.id));
 
   const others = [...data.import.values()].filter((other) => other.id !== id && other.accountId === batch.accountId);
+  // Its card payment goes too, unless you or a newer statement changed it since.
+  const { before: billBefore = null, after: billAfter } = batch.bill ?? {};
+  if (billAfter && same(data.recurring.get(billAfter.id), billAfter)) changes.push(billBefore ? put('recurring', billBefore) : drop('recurring', billAfter.id));
+
   const newer = others.filter((other) => other.at > batch.at || (other.at === batch.at && other.to >= batch.to)).sort((a, b) => a.at - b.at || (a.to < b.to ? -1 : 1));
   const found = batch.accountBefore;
   const leftByThis = (account: Account | null) => account?.balanceFrom === 'statement' && account.balanceDate === batch.to;
@@ -433,7 +446,8 @@ export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
       before.delete(tx.id);
       return first;
     });
-    changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0) }));
+    const bill = billAfter && same(other.bill?.before, billAfter) ? { ...other.bill!, before: billBefore } : other.bill;
+    changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0), ...(bill && { bill }) }));
   });
   for (const tx of before.values()) if (data.account.has(tx.accountId)) changes.push(put('transaction', tx));
 

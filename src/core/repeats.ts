@@ -207,10 +207,10 @@ export function duesOf(repeat: Recurring, from: ISODate, to: ISODate): Due[] {
 export function changeFrom(old: Recurring, next: Recurring, until: ISODate): Recurring {
   const { cadence, anchor, day, cents, from } = old;
   if (next.cents === cents && next.cadence === cadence && next.anchor === anchor && next.day === day && next.from === from) return { ...next, earlier: old.earlier };
-  const before = (old.earlier ?? []).map((terms) => ({ ...terms, until: minDate(terms.until, until) }));
-  const last = before.at(-1);
-  const empty = last && !occurrences(old, maxDate(anchor, addDays(last.until, 1)), until).length;
-  return { ...next, earlier: empty ? before : [...before, { until, cadence, anchor, day, cents, from }] };
+  const terms = [...(old.earlier ?? []), { until, cadence, anchor, day, cents, from }].map((one) => ({ ...one, until: minDate(one.until, until) }));
+  // Terms that never had a date leave nothing behind. Their first one was only a plan.
+  const used = terms.filter((one, i) => occurrences(one, i ? maxDate(one.anchor, addDays(terms[i - 1]!.until, 1)) : one.anchor, one.until).length);
+  return { ...next, earlier: used.length ? used : undefined };
 }
 
 export interface PaymentMatch {
@@ -233,7 +233,8 @@ export function provesPayment(repeat: Recurring, typed: Cents, line: { cents: Ce
 /** Without a merchant to look for, only these can be a bill paid by hand. */
 const BY_HAND = new Set<string>(['interac-out', 'withdrawal', 'cheque', 'quick']);
 
-function couldPay(repeat: Recurring, tx: Transaction, cardOf: ReadonlyMap<Id, Id>): boolean {
+/** `planned` is the amount of the date it would be for. */
+function couldPay(repeat: Recurring, tx: Transaction, cardOf: ReadonlyMap<Id, Id>, planned: Cents): boolean {
   const cents = -tx.cents;
   if (repeat.merchant === 'card-payment') {
     const card = cardOf.get(tx.id);
@@ -241,7 +242,7 @@ function couldPay(repeat: Recurring, tx: Transaction, cardOf: ReadonlyMap<Id, Id
   }
   if (repeat.merchant) return tx.merchant === repeat.merchant && cents >= repeat.min * 0.7 && cents <= repeat.max * 1.4;
   if (isOperation(tx.merchant) && !BY_HAND.has(tx.merchant)) return false;
-  return tx.merchant === 'quick' ? cents === repeat.cents : isNear(cents, repeat.cents);
+  return tx.merchant === 'quick' ? cents === planned : isNear(cents, planned);
 }
 
 /** Says which payments belong to which confirmed bill. Each due date takes one payment, the closest. `cardOf` knows which card a payment went to. */
@@ -252,11 +253,11 @@ export function matchPayments(txs: readonly Transaction[], repeats: readonly Rec
   for (const repeat of repeats) {
     if (repeat.status !== 'confirmed') continue;
     const taken = new Set<ISODate>();
-    const take = (candidates: readonly Transaction[], reach: number) => {
+    const take = (candidates: readonly Transaction[], reach: number, fits = (_: Transaction, __: Cents) => true) => {
       if (!candidates.length) return;
       const pairs = duesOf(repeat, addMonths(candidates[0]!.date, -1), addMonths(candidates.at(-1)!.date, 1))
-        .flatMap(({ due }) => candidates.map((tx) => ({ due, tx, off: Math.abs(diffDays(due, tx.date)) })))
-        .filter(({ off }) => off <= reach)
+        .flatMap(({ due, cents }) => candidates.map((tx) => ({ due, cents, tx, off: Math.abs(diffDays(due, tx.date)) })))
+        .filter(({ off, tx, cents }) => off <= reach && fits(tx, cents))
         .sort((a, b) => a.off - b.off);
       for (const { due, tx } of pairs) {
         if (taken.has(due) || used.has(tx.id)) continue;
@@ -280,7 +281,9 @@ export function matchPayments(txs: readonly Transaction[], repeats: readonly Rec
       matches.push({ repeatId: repeat.id, due: tx.date, tx });
     }
     const reach = repeat.merchant === 'card-payment' ? 15 : DRIFT[repeat.cadence] + 2;
-    take(payments.filter((tx) => !tx.recurringId && couldPay(repeat, tx, cardOf)), reach);
+    const fits = (tx: Transaction, cents: Cents) => couldPay(repeat, tx, cardOf, cents);
+    const amounts = [repeat.cents, ...(repeat.earlier ?? []).map(({ cents }) => cents)];
+    take(payments.filter((tx) => !tx.recurringId && amounts.some((cents) => fits(tx, cents))), reach, fits);
   }
   return matches;
 }

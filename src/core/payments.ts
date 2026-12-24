@@ -46,8 +46,8 @@ export function findPayments(accounts: readonly Account[], txs: readonly Transac
     const repeat = byId.get(repeatId)!;
     if (!side || side.accountId !== repeat.debtId) continue;
     const { cents, from } = duesOf(repeat, due, due)[0] ?? repeat;
-    // The minimum changes a little every month. An amount you chose is exact: anything more is on top.
-    planned.set(side.id, side.cents <= (from === 'statement' ? cents * 1.2 : cents) ? side.cents : cents);
+    // The minimum changes a little every month. An amount you chose is exact, and so is what you said yourself: anything more is on top.
+    planned.set(side.id, Math.min(side.cents, tx.planned ?? (from === 'statement' && side.cents <= cents * 1.2 ? side.cents : cents)));
   }
   return { known, matches, planned };
 }
@@ -83,7 +83,7 @@ export function paymentBook({ accounts, repeats, matches, batches, payerOf, toda
   const paidOn = (repeat: Recurring, due: ISODate) => paid.get(`${repeat.id}|${due}`);
   const amountOf = (repeat: Recurring) => amounts.get(repeat.id)!;
   const covered = (accountId: Id | undefined, due: ISODate) => !!accountId && !!read.get(accountId)?.some((span) => span.from <= due && addDays(due, LATE_DAYS) <= span.to);
-  const waits = (repeat: Recurring, due: ISODate) => !!payerOf(repeat)?.pending?.includes(`${repeat.id}|${due}`);
+  const waits = (repeat: Recurring, due: ISODate) => waitingIn(payerOf(repeat)).includes(`${repeat.id}|${due}`);
 
   const statusOf = (repeat: Recurring, due: ISODate): Bill['status'] => {
     const payer = payerOf(repeat);
@@ -109,6 +109,9 @@ export function paymentBook({ accounts, repeats, matches, batches, payerOf, toda
     },
   };
 }
+
+/** Bills you said weren't out yet when you typed the balance, as `repeat|date`. A statement since then knows better. */
+export const waitingIn = (payer: Account | undefined): readonly string[] => (payer?.balanceFrom === 'you' ? (payer.pending ?? []) : []);
 
 /** Where a bill is paid from: the account it names, otherwise your main one. `accounts` in the order you see them. */
 export const payerIn = (accounts: readonly Account[]) => {
