@@ -10,7 +10,7 @@ test('the debts: what you owe, and when each one ends', async ({ page }) => {
   await expect(page.locator('main .stat')).toContainText('Debt-free in August 2034 if nothing changes');
   // The dearest one first.
   await expect(page.locator('main .rows .row').first()).toContainText('Scotia credit card');
-  await expect(row('Scotia credit card')).toContainText('19.99% · $90 every month');
+  await expect(row('Scotia credit card')).toContainText('19.99% · $90 a month');
   await expect(row('Scotia credit card')).toContainText('Paid off in Aug 2031');
   await expect(row('Piano loan')).toContainText('Paid off in Aug 2034');
   await row('Piano loan').click();
@@ -25,6 +25,7 @@ test('the planner shows what a payment does, and Home shows the same after savin
   await row('Scotia credit card').click();
   await expect(sheet()).toContainText('$742.10');
   await expect(sheet()).toContainText('+ $13 of new purchases, already set aside');
+  await expect(page.getByLabel(t.repeats.from)).toHaveValue('chq');
   const slider = sheet().getByRole('slider');
   const amount = page.getByLabel(t.planner.amount);
   await expect(amount).toHaveValue('90.00');
@@ -44,12 +45,13 @@ test('the planner shows what a payment does, and Home shows the same after savin
   await slider.press('End');
   await expect(sheet().locator('.payoff')).toContainText('Paid off in December 2030');
   await expect(sheet().locator('.payoff')).toContainText('1 payment and');
+  await expect(sheet().locator('.payoff')).toContainText('All at once');
 
   await amount.fill('150');
   await button(t.go.save).click();
   await closed();
   await said(t.planner.saved);
-  await expect(row('Scotia credit card')).toContainText('$150 every month');
+  await expect(row('Scotia credit card')).toContainText('$150 a month');
   await expect(row('Scotia credit card')).toContainText('Paid off in May 2031');
   await tab('home');
   await expect(weekly).toHaveText(shown);
@@ -66,7 +68,7 @@ test('looking around in the planner saves nothing', async ({ page }) => {
   await sheet().getByRole('slider').press('End');
   await expect(sheet().locator('.effect')).toContainText('→');
   await close();
-  await expect(row('Scotia credit card')).toContainText('$90 every month');
+  await expect(row('Scotia credit card')).toContainText('$90 a month');
   await tab('home');
   await expect(weekly).toHaveText(before!);
 });
@@ -101,7 +103,7 @@ test('a loan keeps its dates, and never ends when the payment is below its inter
   await expect(sheet().locator('.payoff')).toContainText('As it is now, Aug 2034');
   await button(t.go.save).click();
   await closed();
-  await expect(row('Piano loan')).toContainText('$200 every month');
+  await expect(row('Piano loan')).toContainText('$200 a month');
   await bills('list');
   await expect(row('Piano loan')).toContainText('Next on Nov 30');
 });

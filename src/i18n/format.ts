@@ -33,7 +33,7 @@ export function dateText(date: ISODate, lang: Lang, style: DateStyle): string {
   }
   const words = format.format(new Date(`${date}T00:00:00Z`));
   // A short date never breaks over two lines.
-  const text = style === 'short' || style === 'year' ? words.replaceAll(' ', '\u00a0') : words;
+  const text = style === 'short' || style === 'year' || style === 'shortMonth' ? words.replaceAll(' ', '\u00a0') : words;
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 

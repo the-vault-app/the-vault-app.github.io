@@ -8,6 +8,8 @@ import { addDays, diffDays, type ISODate } from '../core/dates';
 import type { Payoff } from '../core/debt';
 import { type Cents, sum } from '../core/money';
 import type { Lasts } from '../core/pace';
+import { payerIn } from '../core/payments';
+import type { Cadence } from '../core/schedule';
 import { type DebtView, summarize, type Summary } from '../core/summary';
 import { stopRepeat } from '../data/actions';
 import { type Account, applyChanges, type Id } from '../data/model';
@@ -29,6 +31,13 @@ function useMonth() {
 function useShort() {
   const { money, dollars } = useLang();
   return (cents: Cents) => (cents % 100 ? money(cents) : dollars(cents));
+}
+
+/** "$90 a month", never cut in two lines. */
+function usePace() {
+  const { t } = useLang();
+  const short = useShort();
+  return (cents: Cents, cadence: Cadence) => `${short(cents)} ${t.debts.per[cadence]}`.replaceAll(' ', '\u00a0');
 }
 
 /** "19.99%", "19,99 %" */
@@ -78,9 +87,9 @@ function DebtRow({ debt: { account, whole, plan, payoff, repeat, needsRate } }: 
   const { open } = useApp();
   const { t, money } = useLang();
   const month = useMonth();
-  const short = useShort();
+  const pace = usePace();
   const rate = useRate();
-  const pays = plan && repeat && (plan.minimum ? t.debts.minimum : `${short(plan.cents)} ${t.cadence[repeat.cadence].toLowerCase()}`);
+  const pays = plan && repeat && (plan.minimum ? t.debts.minimum : pace(plan.cents, repeat.cadence));
   const state = needsRate ? t.debts.noRate : !plan ? t.debts.noPlan : payoff?.ends ? null : t.debts.neverOne;
   return (
     <Row
@@ -90,7 +99,7 @@ function DebtRow({ debt: { account, whole, plan, payoff, repeat, needsRate } }: 
         <>
           {[account.apr !== undefined && rate(account.apr), pays].filter(Boolean).join(' · ')}
           {(account.apr !== undefined || pays) && <br />}
-          {state ? <span className="warn">{state}</span> : t.debts.ends(month(payoff!.ends!, 'shortMonth'))}
+          {state ? <span className="warn">{state}</span> : t.debts.endsRow(month(payoff!.ends!, 'shortMonth'))}
         </>
       }
       value={money(whole)}
@@ -123,6 +132,7 @@ function Planner({ account, debt, onClose }: { account: Account; debt: DebtView;
   const { data, summary, now } = useApp();
   const { t, money, dollars } = useLang();
   const short = useShort();
+  const pace = usePace();
   const rateText = useRate();
   const { id } = account;
   const isCard = account.type === 'card';
@@ -147,6 +157,7 @@ function Planner({ account, debt, onClose }: { account: Account; debt: DebtView;
   const debtOf = (from: Summary | null) => from?.debts.find((one) => one.account.id === id);
   const shown = debtOf(after);
   const other = isCard ? (minimum ? undefined : debtOf(least)) : debt.plan?.cents === cents ? undefined : debt;
+  const payer = payerIn(summary.accounts.map((view) => view.account))((shown ?? debt).repeat ?? {});
   const knowsRate = !debt.needsRate || apr !== null;
   const rate = account.apr ?? apr ?? 0;
 
@@ -187,7 +198,7 @@ function Planner({ account, debt, onClose }: { account: Account; debt: DebtView;
             <PayoffChart
               owed={debt.owed}
               today={summary.today}
-              own={{ payoff: shown.payoff, label: minimum ? t.debts.minimum : `${short(draft.cents)} ${t.cadence[shown.repeat!.cadence].toLowerCase()}` }}
+              own={{ payoff: shown.payoff, label: minimum ? t.debts.minimum : shown.payoff.payments.length === 1 ? t.planner.once : pace(draft.cents, shown.repeat!.cadence) }}
               other={other?.payoff ? { payoff: other.payoff, label: isCard ? t.debts.minimum : t.planner.now } : undefined}
             />
           )}
@@ -197,7 +208,7 @@ function Planner({ account, debt, onClose }: { account: Account; debt: DebtView;
       {isCard ? (
         <Fields>
           <DateField label={t.planner.next} value={next ?? shown?.next?.date ?? summary.today} min={summary.today} onChange={setNext} />
-          <SelectField label={t.repeats.from} value={payFrom ?? shown?.repeat?.accountId ?? ''} options={payers} onChange={setPayFrom} />
+          <SelectField label={t.repeats.from} value={payFrom ?? payer?.id ?? ''} options={payers} onChange={setPayFrom} />
         </Fields>
       ) : (
         <DatesButton billId={debt.repeat!.id} />

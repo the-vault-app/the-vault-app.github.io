@@ -967,6 +967,7 @@ button.cal-day:active {
 }
 
 .owes > p {
+  flex: 1 0 auto;
   text-align: right;
 }
 
