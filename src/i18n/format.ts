@@ -12,6 +12,8 @@ const STYLES = {
   weekday: { weekday: 'long' },
   /** November */
   month: { month: 'long' },
+  /** Nov 2030 */
+  shortMonth: { month: 'short', year: 'numeric' },
   /** November 2030 */
   monthYear: { month: 'long', year: 'numeric' },
 } as const satisfies Record<string, Intl.DateTimeFormatOptions>;

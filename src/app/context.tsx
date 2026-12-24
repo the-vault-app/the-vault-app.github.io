@@ -23,7 +23,7 @@ export type SheetRequest =
   | { sheet: 'budget'; categoryId?: Id }
   | { sheet: 'bill'; id: Id; due: ISODate }
   | { sheet: 'repeat'; id?: Id; found?: RepeatSuggestion; draft?: Partial<RepeatDraft> }
-  | { sheet: 'card'; id: Id }
+  | { sheet: 'debt'; id: Id }
   | { sheet: 'account'; id?: Id }
   | { sheet: 'loan' }
   | { sheet: 'categories' }

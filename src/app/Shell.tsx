@@ -14,7 +14,8 @@ import { LastsSheet, WhySheet } from '../features/numbers';
 import { ChangePinSheet, FingerprintSheet } from '../features/pin';
 import { PlanSheet } from '../features/plan';
 import { QuickSheet } from '../features/quick';
-import { CardSheet, RepeatSheet } from '../features/repeats';
+import { DebtSheet } from '../features/debts';
+import { RepeatSheet } from '../features/repeats';
 import { RestoreSheet } from '../features/restore';
 import { Settings } from '../features/settings';
 import { StartSheet } from '../features/start';
@@ -117,8 +118,8 @@ function AnySheet({ request, onClose }: { request: OpenSheet; onClose: () => voi
       return <BillSheet id={request.id} due={request.due} onClose={onClose} />;
     case 'repeat':
       return <RepeatSheet id={request.id} found={request.found} draft={request.draft} onClose={onClose} />;
-    case 'card':
-      return <CardSheet id={request.id} onClose={onClose} />;
+    case 'debt':
+      return <DebtSheet id={request.id} onClose={onClose} />;
     case 'account':
       return <AccountSheet id={request.id} onClose={onClose} />;
     case 'loan':

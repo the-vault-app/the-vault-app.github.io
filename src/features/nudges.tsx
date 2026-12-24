@@ -122,7 +122,7 @@ function useLook(nudge: Nudge): Look {
         icon: CreditCard,
         title: t.nudge.card(accountName(nudge.card, t)),
         text: t.nudge.cardText,
-        buttons: button(t.nudge.cardButton, () => open({ sheet: 'card', id: nudge.card.id })),
+        buttons: button(t.nudge.cardButton, () => open({ sheet: 'debt', id: nudge.card.id })),
       };
     case 'minimum':
       return {
@@ -130,7 +130,7 @@ function useLook(nudge: Nudge): Look {
         tone: 'amber',
         title: t.nudge.minimum(accountName(nudge.card, t), money(nudge.asked), date(nudge.due)),
         text: t.nudge.minimumText,
-        buttons: button(t.nudge.minimumButton, () => open({ sheet: 'card', id: nudge.card.id })),
+        buttons: button(t.nudge.minimumButton, () => open({ sheet: 'debt', id: nudge.card.id })),
         later: t.nudge.minimumOk,
       };
     case 'start-pay':

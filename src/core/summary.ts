@@ -2,7 +2,7 @@ import type { Account, Id, Recurring, Settings, Transaction, VaultData } from '.
 import { type Accrued, balanceOf, type CardState, followCard, followLoan, isAfterBalance, ownTransfers, walletState } from './balances';
 import { type BudgetStatus, budgetStatus } from './budgets';
 import { addDays, diffDays, type ISODate, maxDate, minDate, weekEndOf, weekStartOf } from './dates';
-import { interestFor, minimumOf, payOff, type Payoff } from './debt';
+import { type DebtPayment, interestFor, minimumOf, payOff, type Payoff } from './debt';
 import { isOperation } from './merchants';
 import { type Cents, sum } from './money';
 import { knownSpans, type Lasts, moneyLasts, type Pace, weeklyPace } from './pace';
@@ -54,8 +54,14 @@ export interface DebtView {
   account: Account;
   /** Always positive. The old debt only for a card: new purchases are already set aside. */
   owed: Cents;
+  /** What the bank shows, new purchases included. */
+  whole: Cents;
   /** Its payment, when you planned one. */
   repeat: Recurring | null;
+  /** What you pay each time. The minimum of a card shrinks with the debt. */
+  plan: { cents: Cents; minimum: boolean } | null;
+  /** The first payment that isn't late. */
+  next: DebtPayment | null;
   payoff: Payoff | null;
   /** Without a rate there is no telling when it ends. */
   needsRate: boolean;
@@ -230,7 +236,9 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     const card = views.find((view) => view.account.id === account.id)!.card;
     const owed = bearing && (card?.carried ?? bearing);
     const needsRate = account.apr === undefined;
-    if (!repeat || !bearing) return { account, owed, repeat, payoff: null, needsRate, raised: null };
+    const whole = card?.owed ?? owed;
+    if (!repeat || !bearing) return { account, owed, whole, repeat, plan: null, next: null, payoff: null, needsRate, raised: null };
+    const missed = late.filter((bill) => bill.repeat === repeat).map(({ cents }) => cents);
     const { minPayment, dueDate } = account;
     const asks = account.type === 'card' && minPayment && dueDate && dueDate > today ? { cents: minPayment, by: dueDate } : null;
     let raised: DebtView['raised'] = null;
@@ -247,7 +255,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       since,
       apr: account.apr,
       from: addDays(today, 1),
-      now: late.filter((bill) => bill.repeat === repeat).map(({ cents }) => cents),
+      now: missed,
       dues: (from, to) => duesOf(repeat, maxDate(firstDue(repeat), from), to).map(({ due }) => due).filter((due) => !paidOn(repeat, due)),
       amount: (due, all) => {
         // The bank's minimum shrinks with the debt. The one it printed goes first.
@@ -257,7 +265,8 @@ export function summarize(data: VaultData, today: ISODate): Summary {
         return Math.max(planned, least);
       },
     });
-    return { account, owed, repeat, payoff, needsRate, raised };
+    const plan = { cents: amountOf(repeat), minimum: account.type === 'card' && repeat.from === 'statement' };
+    return { account, owed, whole, repeat, plan, next: payoff.payments[missed.length] ?? null, payoff, needsRate, raised };
   };
   const debts = accounts.filter(({ type }) => type === 'card' || type === 'loan').map(debtView);
   const debtFor = (repeat: Recurring) => debts.find((debt) => debt.repeat === repeat);

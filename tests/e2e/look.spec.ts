@@ -114,6 +114,8 @@ const parts: Record<string, Stops> = {
     }
     await bills('list');
     await look('list of bills');
+    await bills('debts');
+    await look('debts');
     await settings();
     await look('settings');
     await settings(t.settings.lockNow);
@@ -137,6 +139,21 @@ const parts: Record<string, Stops> = {
     await tab('activity');
     await page.locator('main .row').filter({ hasText: 'Épicerie Zed' }).first().click();
     await look('purchase');
+  },
+  'the debt planner': async (page, t, look) => {
+    const { bills, row, close } = hands(page, t);
+    await bills('debts');
+    await row('Scotia credit card').click();
+    await look('card');
+    // Everything at once is too much for the week: the warning has to be readable too.
+    await page.getByRole('slider').press('End');
+    await look('all of it');
+    await page.getByLabel(t.planner.amount).fill('20');
+    await look('below the minimum');
+    await close();
+    await row('Piano loan').click();
+    await page.getByLabel(t.cadence.monthly).fill('12');
+    await look('loan');
   },
   'every sheet in the settings': async (page, t, look) => {
     const { settings, close } = hands(page, t);

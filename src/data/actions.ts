@@ -450,7 +450,7 @@ export function editRepeat(data: VaultData, id: Id, patch: Partial<RepeatDraft>,
 }
 
 /** Sets aside the monthly payment of a card. The debt itself stays out of the weekly number. */
-export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payFrom }: { cents: Cents; next: ISODate; payFrom?: Id | undefined }, moment: Moment): Change[] {
+export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payFrom, minimum = false }: { cents: Cents; next: ISODate; payFrom?: Id | undefined; minimum?: boolean }, moment: Moment): Change[] {
   const { today, now } = moment;
   const card = data.account.get(cardId);
   if (!card || cents <= 0) return [];
@@ -469,10 +469,12 @@ export function planCardPayment(data: VaultData, cardId: Id, { cents, next, payF
     categoryId: 'debt',
     cadence: 'monthly',
     ...datesOf(planned, 'monthly', today, next),
+    // The bank's minimum is for this date. The ones after it shrink.
+    ...(minimum && { anchor: next }),
     cents,
     min: cents,
     max: cents,
-    from: 'you',
+    from: minimum ? 'statement' : 'you',
     setOn: today,
     earlier: undefined,
   };

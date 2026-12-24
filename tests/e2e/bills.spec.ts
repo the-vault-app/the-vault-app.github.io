@@ -68,6 +68,20 @@ test('a bill you already paid is not set aside twice', async ({ page }) => {
   await expect(page.locator('.stat').nth(1)).toContainText('$118.75');
 });
 
+test('only the next payment of a bill can be marked as paid', async ({ page }) => {
+  const t = await openSample(page);
+  const { tab, sheet, button, close, row } = hands(page, t);
+  await tab('bills');
+  await page.getByRole('button', { name: t.bills.after }).click();
+  await row('Prêt Zed').first().click();
+  await expect(sheet()).toContainText('Friday, December 6');
+  await expect(button(t.bills.already)).toHaveCount(0);
+  await close();
+  await row('Assurance Bidule').click();
+  await expect(sheet()).toContainText('Tuesday, December 3');
+  await expect(button(t.bills.already)).toBeVisible();
+});
+
 test('when the balance was typed today, it asks if the money is already gone', async ({ page }) => {
   const t = await openSample(page);
   const { tab, settings, button, closed, weekly, row } = hands(page, t);

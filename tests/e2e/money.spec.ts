@@ -185,8 +185,8 @@ test('the card: what you pay each month', async ({ page }) => {
   const { settings, button, sheet, weekly, tab } = hands(page, t);
   await settings('Scotia credit card');
   await sheet().locator('.row').filter({ hasText: t.account.payment }).click();
-  await page.getByLabel(t.card.amount).fill('150');
-  await page.getByLabel(t.card.next).fill('2030-12-05');
+  await page.getByLabel(t.planner.amount).fill('150');
+  await page.getByLabel(t.planner.next).fill('2030-12-05');
   await button(t.go.save).click();
   await expect(sheet()).toContainText('$150.00');
   await sheet().getByRole('button', { name: t.go.close }).click();

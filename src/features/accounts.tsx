@@ -146,7 +146,7 @@ function EditAccount({ id }: { id: Id }) {
             value={bill ? money(bill.cents) : <span className="soft">{t.account.noPayment}</span>}
             chevron
             onClick={() => {
-              if (account.type === 'card') open({ sheet: 'card', id });
+              if (account.type === 'card') open({ sheet: 'debt', id });
               else if (bill) open({ sheet: 'repeat', id: bill.repeat.id });
               else open({ sheet: 'repeat', draft: { name: accountName(account, t), categoryId: 'debt', debtId: id } });
             }}

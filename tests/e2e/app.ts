@@ -105,7 +105,7 @@ export function hands(page: Page, t: typeof en) {
     sheet,
     tab,
     /** The other ways to look at your bills. */
-    async bills(view: 'calendar' | 'list') {
+    async bills(view: 'calendar' | 'list' | 'debts') {
       await tab('bills');
       await page.getByRole('radio', { name: t.bills[view], exact: true }).click();
     },

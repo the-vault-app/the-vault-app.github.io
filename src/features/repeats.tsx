@@ -7,13 +7,14 @@ import { addDays, type ISODate } from '../core/dates';
 import { type Cents, sum } from '../core/money';
 import type { RepeatSuggestion } from '../core/repeats';
 import { type Cadence, CADENCES, nextOccurrence } from '../core/schedule';
-import { addRepeat, confirmRepeat, dismissRepeat, editRepeat, planCardPayment, type RepeatDraft, stopRepeat } from '../data/actions';
-import type { Account, Id } from '../data/model';
+import { addRepeat, confirmRepeat, dismissRepeat, editRepeat, type RepeatDraft, stopRepeat } from '../data/actions';
+import type { Id } from '../data/model';
 import { Button, CountUp, Disc, Empty, Row, Section, Tile } from '../ui/bits';
 import { categoryIds } from '../ui/CategoryGrid';
 import { DateField, Fields, MoneyField, SelectField, TextField } from '../ui/fields';
-import { ACCOUNT_ICONS, iconOf } from '../ui/icons';
+import { iconOf } from '../ui/icons';
 import { Sheet, useClose } from '../ui/Sheet';
+import { DebtSheet } from './debts';
 
 /** Everything that repeats, with what it costs a year, and what the app thinks repeats too. */
 export function RepeatList() {
@@ -120,7 +121,7 @@ export function RepeatSheet({ id, found, draft, onClose }: FormProps & { onClose
   const { t } = useLang();
   const [old] = useState(() => (id ? data.recurring.get(id) : undefined));
   const card = old?.debtId ? data.account.get(old.debtId) : undefined;
-  if (card?.type === 'card') return <CardSheet id={card.id} onClose={onClose} />;
+  if (card?.type === 'card') return <DebtSheet id={card.id} onClose={onClose} />;
   return (
     <Sheet title={old ? repeatName(old, data, t) : t.repeats.form} onClose={onClose}>
       <RepeatForm id={id} found={found} draft={draft} />
@@ -178,65 +179,6 @@ function RepeatForm({ id, found, draft }: FormProps) {
           kind="danger"
           onClick={() => {
             void act((current) => stopRepeat(current, old.id), t.repeats.stopped);
-            close();
-          }}
-        >
-          {t.repeats.stop}
-        </Button>
-      )}
-    </form>
-  );
-}
-
-/** The monthly payment of a credit card. */
-export function CardSheet({ id, onClose }: { id: Id; onClose: () => void }) {
-  const { data } = useApp();
-  const { t } = useLang();
-  const [card] = useState(() => data.account.get(id));
-  if (!card) return null;
-  return (
-    <Sheet title={t.card.title} onClose={onClose}>
-      <CardForm card={card} />
-    </Sheet>
-  );
-}
-
-function CardForm({ card }: { card: Account }) {
-  const { data, summary, today, act, now } = useApp();
-  const { t, money } = useLang();
-  const close = useClose();
-  const payers = usePayers().filter(({ value }) => value !== card.id);
-  const [old] = useState(() => [...data.recurring.values()].find(({ debtId }) => debtId === card.id));
-  const active = old?.status === 'confirmed' ? old : undefined;
-  const [cents, setCents] = useState<Cents | null>(active?.cents ?? null);
-  const [next, setNext] = useState<ISODate>(() => (active ? nextOccurrence(active, today) : addDays(today, 14)));
-  const [payFrom, setPayFrom] = useState<Id>(active?.accountId ?? '');
-  const owed = summary.accounts.find(({ account }) => account.id === card.id)?.card?.owed ?? 0;
-  return (
-    <form
-      className="stack"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (cents && cents > 0) void act((current) => planCardPayment(current, card.id, { cents, next, payFrom: payFrom || undefined }, now()), t.card.saved).then((saved) => saved && close());
-      }}
-    >
-      <p className="mute">{t.card.text}</p>
-      <Tile className="rows">
-        <Row icon={<Disc icon={ACCOUNT_ICONS.card} />} title={accountName(card, t)} sub={t.balances.owe} value={money(owed)} />
-      </Tile>
-      <Fields>
-        <MoneyField label={t.card.amount} value={cents} onChange={setCents} focus={!active} />
-        <DateField label={t.card.next} value={next} min={today} onChange={setNext} />
-        <SelectField label={t.repeats.from} value={payFrom} options={payers} onChange={setPayFrom} />
-      </Fields>
-      <Button type="submit" disabled={!(cents && cents > 0)}>
-        {t.go.save}
-      </Button>
-      {active && (
-        <Button
-          kind="danger"
-          onClick={() => {
-            void act((current) => stopRepeat(current, active.id), t.repeats.stopped);
             close();
           }}
         >

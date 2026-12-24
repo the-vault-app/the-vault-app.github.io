@@ -16,9 +16,10 @@ import { Button, cx, Disc, Empty, IconButton, Row, Section, Segmented, Tile } fr
 import { DateField, Fields, MoneyField } from '../ui/fields';
 import { iconOf } from '../ui/icons';
 import { Sheet, useClose } from '../ui/Sheet';
+import { Debts } from './debts';
 import { RepeatList } from './repeats';
 
-const VIEWS = ['calendar', 'list'] as const;
+const VIEWS = ['calendar', 'list', 'debts'] as const;
 type View = (typeof VIEWS)[number];
 
 export function Bills() {
@@ -35,6 +36,7 @@ export function Bills() {
       <Segmented label={t.bills.show} value={view} options={VIEWS.map((value) => ({ value, label: t.bills[value] }))} onChange={(next) => go('bills', next === 'calendar' ? '' : next)} />
       {view === 'calendar' && <Calendar />}
       {view === 'list' && <RepeatList />}
+      {view === 'debts' && <Debts />}
     </>
   );
 }
@@ -222,10 +224,12 @@ function BillDetails({ bill }: { bill: Bill }) {
     late: t.bills.lateText,
     missing: t.bills.missingText,
   }[status];
+  const sooner = [...summary.bills, ...summary.billsBetween(today, due)].filter((other) => other.repeat.id === repeat.id && toPay(other) && other.due < due);
+  // One at a time: a payment months away can't be the one you just made.
+  const canPay = payer && toPay(bill) && !sooner.some((other) => other.status === 'due');
   // New purchases are paid in the same go. Their money is already set aside.
   const card = summary.accounts.find(({ account }) => account.id === repeat.debtId)?.card;
-  const isNext = toPay(bill) && !summary.bills.some((other) => other.repeat.id === repeat.id && toPay(other) && other.due < due);
-  const fresh = isNext && card && card.fresh > 0 ? card.fresh : 0;
+  const fresh = toPay(bill) && !sooner.length && card && card.fresh > 0 ? card.fresh : 0;
   return (
     <>
       <div className="bill-head">
@@ -252,7 +256,7 @@ function BillDetails({ bill }: { bill: Bill }) {
           view?.lastPaid && <Row title={t.bills.lastPaid} value={date(view.lastPaid.date)} />
         )}
       </Tile>
-      {toPay(bill) &&
+      {canPay &&
         (paying ? (
           <PaidForm bill={bill} cents={cents + fresh} />
         ) : (
