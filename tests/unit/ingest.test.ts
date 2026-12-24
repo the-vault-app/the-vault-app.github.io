@@ -98,6 +98,18 @@ describe('accounts', () => {
     expect(second.review.bill).toMatchObject({ cents: 8100, anchor: '2031-01-20' });
     expect(second.data.recurring.size).toBe(1);
   });
+
+  test('what the card asks for comes from the newest statement, and goes away with it', () => {
+    const asks = (data: VaultData) => [...data.account.values()].map(({ minPayment, dueDate }) => [minPayment, dueDate]);
+    const from = (month: string, minPayment: number, dueDate: string) =>
+      statement([], { type: 'card', last4: '1234', opening: -150000, from: `${month}-01`, to: `${month}-28`, minPayment, dueDate });
+    const first = importInto(world(), from('2030-11', 8000, '2030-12-20'));
+    const second = importInto(first.data, from('2030-12', 7600, '2031-01-20'), 'h2');
+    expect(asks(second.data)).toEqual([[7600, '2031-01-20']]);
+    // An older one added later changes nothing.
+    expect(asks(importInto(second.data, from('2030-10', 9000, '2030-11-20'), 'h3').data)).toEqual([[7600, '2031-01-20']]);
+    expect(asks(applyChanges(second.data, undoImport(second.review.batch, second.data)))).toEqual([[8000, '2030-12-20']]);
+  });
 });
 
 describe('duplicates', () => {

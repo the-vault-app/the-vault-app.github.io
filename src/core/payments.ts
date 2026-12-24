@@ -21,6 +21,8 @@ export interface Bill {
    * due: still to come.
    */
   status: 'paid' | 'assumed' | 'late' | 'missing' | 'due';
+  /** The bank's minimum, which shrinks with the debt. */
+  shrinks?: boolean;
   tx?: Transaction;
 }
 
@@ -95,9 +97,9 @@ export function paymentBook({ accounts, repeats, matches, batches, payerOf, toda
     paidOn,
     amountOf,
     past: (repeat, from, to = today) =>
-      duesOf(repeat, maxDate(from, firstDue(repeat)), to < today ? to : today).map(({ due, cents, earlier }) => {
+      duesOf(repeat, maxDate(from, firstDue(repeat)), to < today ? to : today).map(({ due, cents, earlier, shrinks }) => {
         const tx = paidOn(repeat, due);
-        return tx ? { repeat, due, cents: -tx.cents, status: 'paid', tx } : { repeat, due, cents: earlier ? cents : amountOf(repeat), status: statusOf(repeat, due) };
+        return tx ? { repeat, due, cents: -tx.cents, status: 'paid', tx } : { repeat, due, cents: earlier ? cents : amountOf(repeat), status: statusOf(repeat, due), shrinks };
       }),
     countsFrom: ({ repeat, due }) => {
       const payer = payerOf(repeat);

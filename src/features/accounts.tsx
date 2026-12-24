@@ -139,7 +139,7 @@ function EditAccount({ id }: { id: Id }) {
                 <>
                   {t.cadence[bill.repeat.cadence]}
                   <br />
-                  {t.repeats.next(near(bill.next, today, 'on'))}
+                  {bill.next ? t.repeats.next(near(bill.next, today, 'on')) : t.repeats.paidOff}
                 </>
               )
             }

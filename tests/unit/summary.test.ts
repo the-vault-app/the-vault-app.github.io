@@ -113,7 +113,8 @@ describe('credit card', () => {
   test('only the monthly payment is a bill, and it brings the old debt down', () => {
     const data = world(settings(), account(), card(), bill);
     const { week, accounts } = summarize(data, '2030-11-13');
-    expect(week.allowance).toBe(Math.floor((120000 - 3 * 9000) / 11));
+    // The minimum shrinks with the debt: 5% of 1,710.00, then of 1,624.50.
+    expect(week.allowance).toBe(Math.floor((120000 - 9000 - 8550 - 8123) / 11));
     expect(accounts.find((view) => view.account.id === 'card')!.card).toEqual({ owed: 171000, carried: 171000, fresh: 0 });
   });
 

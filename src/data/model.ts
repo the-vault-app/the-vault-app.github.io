@@ -26,6 +26,9 @@ export interface Account {
   /** Yearly interest rate in percent. */
   apr?: number | undefined;
   creditLimit?: Cents | undefined;
+  /** Cards: what the last statement asked for, and by when. */
+  minPayment?: Cents | undefined;
+  dueDate?: ISODate | undefined;
   /** Bills (`repeat|date`) you said were not taken out yet when you typed this balance. */
   pending?: readonly string[] | undefined;
   order: number;

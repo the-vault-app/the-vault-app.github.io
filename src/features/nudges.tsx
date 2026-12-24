@@ -5,7 +5,7 @@ import { pickPdfs } from '../app/files';
 import { useLang } from '../app/lang';
 import { accountName, repeatName } from '../app/names';
 import { go } from '../app/router';
-import { addDays } from '../core/dates';
+import { addDays, type ISODate } from '../core/dates';
 import { type Nudge, nudges } from '../core/nudges';
 import { alwaysFor, gotPaid, snooze, stopRepeat } from '../data/actions';
 import type { IncomeType } from '../data/model';
@@ -15,7 +15,10 @@ import { Button, Chip, Disc, Tile } from '../ui/bits';
 const SHOWN = 2;
 
 /** Days until it may come back. */
-const LATER: Record<Nudge['id'], number> = { short: 1, payday: 1, check: 1, 'card-bill': 3, repeats: 3, sort: 3, import: 7, backup: 7, stretch: 7, 'start-pay': 7, 'stop-pay': 7, gone: 14 };
+const LATER: Record<Exclude<Nudge['id'], 'minimum'>, number> = { short: 1, payday: 1, check: 1, 'card-bill': 3, repeats: 3, sort: 3, import: 7, backup: 7, stretch: 7, 'start-pay': 7, 'stop-pay': 7, gone: 14 };
+
+/** Said once: the bank's minimum is only for that date. */
+const untilOf = (nudge: Nudge, today: ISODate): ISODate => (nudge.id === 'minimum' ? addDays(nudge.due, 1) : addDays(today, LATER[nudge.id]));
 
 /** These change the number itself, so they sit right under it. The others wait below. */
 const PRESSING: readonly Nudge['id'][] = ['short', 'payday', 'check'];
@@ -51,7 +54,7 @@ function NudgeTile({ nudge, i }: { nudge: Nudge; i: number }) {
         <div className="chips">
           {buttons}
           {later && (
-            <Button kind="plain" small onClick={() => void act((data) => snooze(data, nudge.id, addDays(today, LATER[nudge.id]), today))}>
+            <Button kind="plain" small onClick={() => void act((data) => snooze(data, nudge.id, untilOf(nudge, today), today))}>
               {later}
             </Button>
           )}
@@ -120,6 +123,15 @@ function useLook(nudge: Nudge): Look {
         title: t.nudge.card(accountName(nudge.card, t)),
         text: t.nudge.cardText,
         buttons: button(t.nudge.cardButton, () => open({ sheet: 'card', id: nudge.card.id })),
+      };
+    case 'minimum':
+      return {
+        icon: CreditCard,
+        tone: 'amber',
+        title: t.nudge.minimum(accountName(nudge.card, t), money(nudge.asked), date(nudge.due)),
+        text: t.nudge.minimumText,
+        buttons: button(t.nudge.minimumButton, () => open({ sheet: 'card', id: nudge.card.id })),
+        later: t.nudge.minimumOk,
       };
     case 'start-pay':
       return { icon: ArrowDownLeft, title: t.nudge.startPay, text: t.nudge.startPayText, buttons: button(t.nudge.switch, () => open({ sheet: 'plan', mode: 'pay' })) };

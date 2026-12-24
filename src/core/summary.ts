@@ -1,7 +1,8 @@
 import type { Account, Id, Recurring, Settings, Transaction, VaultData } from '../data/model';
-import { balanceOf, type CardState, cardState, isAfterBalance, loanNow, ownTransfers, walletState } from './balances';
+import { type Accrued, balanceOf, type CardState, followCard, followLoan, isAfterBalance, ownTransfers, walletState } from './balances';
 import { type BudgetStatus, budgetStatus } from './budgets';
 import { addDays, diffDays, type ISODate, maxDate, weekEndOf, weekStartOf } from './dates';
+import { interestFor, minimumOf, payOff, type Payoff } from './debt';
 import { isOperation } from './merchants';
 import { type Cents, sum } from './money';
 import { knownSpans, type Lasts, moneyLasts, type Pace, weeklyPace } from './pace';
@@ -39,11 +40,27 @@ export interface RepeatView {
   repeat: Recurring;
   /** What the next payment should be. */
   cents: Cents;
-  next: ISODate;
+  /** Null when the debt it pays is gone. */
+  next: ISODate | null;
+  /** What it costs in the year ahead. */
   yearly: Cents;
   lastPaid: Transaction | null;
   /** It should have been on your statements since this day, but wasn't. */
   missingSince: ISODate | null;
+}
+
+/** A card with old debt, or a loan. */
+export interface DebtView {
+  account: Account;
+  /** Always positive. The old debt only for a card: new purchases are already set aside. */
+  owed: Cents;
+  /** Its payment, when you planned one. */
+  repeat: Recurring | null;
+  payoff: Payoff | null;
+  /** Without a rate there is no telling when it ends. */
+  needsRate: boolean;
+  /** The bank asks for more than you planned, for this date. */
+  raised: { due: ISODate; asked: Cents } | null;
 }
 
 export interface Summary {
@@ -59,6 +76,8 @@ export interface Summary {
   /** This week's bills and the ones after, by date, until the plan ends. Older ones only when they still have to be paid. */
   bills: Bill[];
   repeats: RepeatView[];
+  /** The highest rate first. */
+  debts: DebtView[];
   suggestions: RepeatSuggestion[];
   money: { accounts: Cents; newOnCards: Cents; cushion: Cents; available: Cents; tfsa: Cents; owed: Cents };
   week: WeekPlan;
@@ -108,10 +127,23 @@ export function summarize(data: VaultData, today: ISODate): Summary {
 
   // Bills whose day has passed count as paid, until a statement or a new balance says otherwise.
   const oldest = accounts.reduce((date, { balanceDate }) => (balanceDate < date ? balanceDate : date), weekStart);
-  const passed = repeats.flatMap((repeat) => past(repeat, addDays(oldest, -LATE_DAYS)));
+  const passed: Bill[] = [];
   const assumed: Transaction[] = [];
   const unproven: Unproven[] = [];
   const loanPayments: (DatedMoney & { loan: Id })[] = [];
+  for (const { repeatId, tx } of matches) {
+    const loan = accountOf.get(data.recurring.get(repeatId)!.debtId ?? '');
+    if (loan?.type === 'loan' && tx.date > loan.balanceDate) loanPayments.push({ loan: loan.id, date: tx.date, cents: -tx.cents });
+  }
+  const plannedPayments = new Map(planned);
+  /** A card's old debt or a loan on a day, with the interest that isn't in it yet. */
+  const debtOn = (debt: Account, until: ISODate): Accrued => {
+    if (debt.type === 'loan') {
+      const paid = loanPayments.filter(({ loan, date }) => loan === debt.id && date <= until);
+      return followLoan(debt, paid.sort((a, b) => (a.date < b.date ? -1 : 1)));
+    }
+    return followCard(debt, [...known, ...assumed], { plannedPayments, until });
+  };
   const assume = ({ repeat, due }: Bill, account: Account, date: ISODate, cents: Cents) =>
     assumed.push({
       id: `${repeat.id}|${due}|${account.id}`,
@@ -126,26 +158,33 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       source: 'statement',
       createdAt: 0,
     });
-  for (const bill of passed) {
-    const { repeat, due, cents, status } = bill;
+  for (const bill of repeats.flatMap((repeat) => past(repeat, addDays(oldest, -LATE_DAYS))).sort((a, b) => (a.due < b.due ? -1 : 1))) {
+    const { repeat, due, status } = bill;
     const payer = payerOf(repeat);
     const debt = repeat.debtId ? accountOf.get(repeat.debtId) : undefined;
-    if (status !== 'assumed' && status !== 'late') continue;
     const date = countsFrom(bill);
+    let { cents } = bill;
+    if (debt && (status === 'late' || (status === 'assumed' && date > debt.balanceDate))) {
+      // The last payment is only what is left, and after it there are none.
+      const { bearing, accrued, since } = debtOn(debt, date);
+      const all = bearing && bearing + Math.round(accrued + interestFor(bearing, debt.apr, Math.max(0, diffDays(since, date))));
+      cents = Math.min(bill.shrinks ? minimumOf(all) : cents, all);
+      if (!cents) continue;
+    }
+    passed.push({ ...bill, cents });
+    if (status !== 'assumed' && status !== 'late') continue;
     if (payer && (status === 'late' || date > payer.balanceDate)) {
       unproven.push({ key: `${repeat.id}|${due}`, accountId: payer.id, repeat, due, cents, late: status === 'late' });
       if (status === 'assumed') assume(bill, payer, date, -cents);
     }
     if (debt && status === 'assumed' && date > debt.balanceDate) {
       if (debt.type === 'loan') loanPayments.push({ loan: debt.id, date, cents });
-      else assume(bill, debt, date, cents);
+      else {
+        assume(bill, debt, date, cents);
+        plannedPayments.set(assumed.at(-1)!.id, cents);
+      }
     }
   }
-  for (const { repeatId, tx } of matches) {
-    const loan = accountOf.get(data.recurring.get(repeatId)!.debtId ?? '');
-    if (loan?.type === 'loan' && tx.date > loan.balanceDate) loanPayments.push({ loan: loan.id, date: tx.date, cents: -tx.cents });
-  }
-  const plannedPayments = new Map([...planned, ...assumed.filter(({ cents }) => cents > 0).map(({ id, cents }) => [id, cents] as const)]);
   const all = [...known, ...assumed];
 
   // --- Balances today --------------------------------------------------------
@@ -153,12 +192,13 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   const views = accounts.map((account): AccountView => {
     const age = diffDays(account.balanceDate, today);
     if (account.type === 'loan') {
-      const payments = loanPayments.filter(({ loan }) => loan === account.id).sort((a, b) => (a.date < b.date ? -1 : 1));
-      return { account, balance: loanNow(account, payments), estimated: payments.length > 0, age };
+      const { bearing } = debtOn(account, today);
+      return { account, balance: bearing && -bearing, estimated: loanPayments.some(({ loan }) => loan === account.id), age };
     }
     const estimated = all.some((tx) => tx.accountId === account.id && isAfterBalance(account, tx));
     if (account.type === 'card') {
-      const card = cardState(account, all, { plannedPayments });
+      const { owed, carried, fresh } = followCard(account, all, { plannedPayments });
+      const card: CardState = { owed, carried, fresh };
       return { account, balance: -card.owed, estimated, card, age };
     }
     return { account, balance: wallets.get(account.id)?.balance ?? balanceOf(account, all), estimated, age };
@@ -173,6 +213,48 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     tfsa: sum(views.filter(({ account }) => account.type === 'tfsa').map(({ balance }) => balance)),
     owed: sum(views.map(({ card }) => card?.owed ?? 0)),
   };
+
+  // --- Debts -----------------------------------------------------------------
+  const late = passed.filter(({ status }) => status === 'late');
+  const debtView = (account: Account): DebtView => {
+    const repeat = repeats.find(({ debtId }) => debtId === account.id) ?? null;
+    const { bearing, accrued, since } = debtOn(account, today);
+    const card = views.find((view) => view.account.id === account.id)!.card;
+    const owed = bearing && (card?.carried ?? bearing);
+    const needsRate = account.apr === undefined;
+    if (!repeat || !bearing) return { account, owed, repeat, payoff: null, needsRate, raised: null };
+    const { minPayment, dueDate } = account;
+    const asks = account.type === 'card' && minPayment && dueDate && dueDate > today ? { cents: minPayment, by: dueDate } : null;
+    let raised: DebtView['raised'] = null;
+    /** What the statement asks on top of the purchases you'll pay anyway and what you already paid since it came. */
+    const floor = (due: ISODate): Cents => {
+      if (!asks || Math.abs(diffDays(due, asks.by)) > 15) return 0;
+      const closed = batches.filter(({ accountId, to }) => accountId === account.id && to < asks.by).map(({ to }) => to).sort().at(-1) ?? addDays(asks.by, -21);
+      const paidSince = sum(known.filter((tx) => tx.accountId === account.id && tx.kind === 'transfer' && tx.cents > 0 && tx.date > closed).map(({ cents }) => cents));
+      return asks.cents - paidSince - Math.max(0, card?.fresh ?? 0);
+    };
+    const payoff = payOff({
+      owed: bearing,
+      accrued,
+      since,
+      apr: account.apr,
+      from: addDays(today, 1),
+      now: late.filter((bill) => bill.repeat === repeat).map(({ cents }) => cents),
+      dues: (from, to) => duesOf(repeat, maxDate(firstDue(repeat), from), to).map(({ due }) => due).filter((due) => !paidOn(repeat, due)),
+      amount: (due, all) => {
+        // The bank's minimum shrinks with the debt. The one it printed goes first.
+        const planned = repeat.from === 'statement' && due > repeat.anchor ? minimumOf(all) : amountOf(repeat);
+        const least = Math.min(all, floor(due));
+        if (least > planned && asks) raised = { due, asked: asks.cents };
+        return Math.max(planned, least);
+      },
+    });
+    return { account, owed, repeat, payoff, needsRate, raised };
+  };
+  const debts = accounts.filter(({ type }) => type === 'card' || type === 'loan').map(debtView);
+  const debtFor = (repeat: Recurring) => debts.find((debt) => debt.repeat === repeat);
+  /** The payments still to come for a debt, without the ones that are late. */
+  const leftOf = ({ repeat, payoff }: DebtView) => payoff?.payments.slice(late.filter((bill) => bill.repeat === repeat).length) ?? [];
 
   // --- Spending --------------------------------------------------------------
   const isSpending = (tx: Transaction): boolean => {
@@ -215,18 +297,26 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     settings.mode === 'pay'
       ? addDays(thisWeekEnd, (PAY_WEEKS - 1) * 7)
       : maxDate(weekEndOf(settings.target, settings.weekStartsOn), addDays(thisWeekEnd, (LEAST_WEEKS - 1) * 7));
-  const upcoming = repeats.flatMap((repeat) =>
-    duesOf(repeat, maxDate(firstDue(repeat), addDays(today, 1)), addDays(today, FAR))
+  const upcoming = repeats.flatMap((repeat) => {
+    const debt = debtFor(repeat);
+    if (debt) return leftOf(debt).filter(({ date }) => date <= addDays(today, FAR)).map(({ date, cents }) => ({ repeat, due: date, cents }));
+    return duesOf(repeat, maxDate(firstDue(repeat), addDays(today, 1)), addDays(today, FAR))
       .filter(({ due }) => !paidOn(repeat, due))
-      .map(({ due }) => ({ repeat, due, cents: amountOf(repeat) })),
-  );
-  const late = passed.filter(({ status }) => status === 'late');
+      .map(({ due }) => ({ repeat, due, cents: amountOf(repeat) }));
+  });
   const toPay: DatedMoney[] = [...late, ...upcoming].map(({ due, cents }) => ({ date: due, cents }));
 
   let cap: Cents | null = null;
   let payTooLow = false;
   if (pay) {
-    const usual = Math.floor(perWeek(pay.cents, pay.cadence) - sum(repeats.map((repeat) => perWeek(amountOf(repeat), repeat.cadence)))) - settings.weeklySavings;
+    const share = (repeat: Recurring): number => {
+      const debt = debtFor(repeat);
+      if (!debt) return perWeek(amountOf(repeat), repeat.cadence);
+      const left = leftOf(debt);
+      // A debt that ends within the plan only takes what is left of it.
+      return debt.payoff?.ends && debt.payoff.ends <= until ? sum(left.map(({ cents }) => cents)) / PAY_WEEKS : perWeek(left[0]?.cents ?? 0, repeat.cadence);
+    };
+    const usual = Math.floor(perWeek(pay.cents, pay.cadence) - sum(repeats.map(share))) - settings.weeklySavings;
     payTooLow = usual <= 0;
     if (!payTooLow) {
       // Going over in one week is paid back over the next four.
@@ -262,7 +352,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
 
   const missingSince = (repeat: Recurring): ISODate | null => {
     const payer = payerOf(repeat);
-    if (!payer || repeat.merchant === 'card-payment') return null;
+    if (!payer || repeat.merchant === 'card-payment' || debtFor(repeat)?.owed === 0) return null;
     const read = knownSpans(payer.id, batches, []);
     const last = read.at(-1)?.to;
     if (!last) return null;
@@ -284,18 +374,19 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     ].sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : b.cents - a.cents)),
     repeats: repeats
       .map((repeat): RepeatView => {
+        const lastPaid = matchesOf.get(repeat.id)!.map(({ tx }) => tx).sort(newestFirst)[0] ?? null;
+        const debt = debtFor(repeat);
+        if (debt) {
+          const left = debt.payoff?.payments ?? [];
+          const yearly = sum(left.filter(({ date }) => date <= addDays(today, 365)).map(({ cents }) => cents));
+          return { repeat, cents: left[0]?.cents ?? 0, next: left[0]?.date ?? null, yearly, lastPaid, missingSince: missingSince(repeat) };
+        }
         let next = nextOccurrence(repeat, maxDate(today, repeat.anchor));
         while (paidOn(repeat, next)) next = nextOccurrence(repeat, addDays(next, 1));
-        return {
-          repeat,
-          cents: amountOf(repeat),
-          next,
-          yearly: yearlyTotal(amountOf(repeat), repeat.cadence),
-          lastPaid: matchesOf.get(repeat.id)!.map(({ tx }) => tx).sort(newestFirst)[0] ?? null,
-          missingSince: missingSince(repeat),
-        };
+        return { repeat, cents: amountOf(repeat), next, yearly: yearlyTotal(amountOf(repeat), repeat.cadence), lastPaid, missingSince: missingSince(repeat) };
       })
-      .sort((a, b) => (a.next < b.next ? -1 : a.next > b.next ? 1 : b.cents - a.cents)),
+      .sort((a, b) => (a.next === b.next ? b.cents - a.cents : (a.next ?? '9') < (b.next ?? '9') ? -1 : 1)),
+    debts: debts.filter(({ owed }) => owed > 0).sort((a, b) => (b.account.apr ?? 0) - (a.account.apr ?? 0) || b.owed - a.owed),
     suggestions: findRepeats(txs, [...data.recurring.values()], links),
     money,
     week,

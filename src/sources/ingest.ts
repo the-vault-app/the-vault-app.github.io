@@ -313,6 +313,8 @@ function nextAccount(statement: ParsedStatement, account: Account, isNew: boolea
     ...(statement.last4 && { last4: statement.last4 }),
     ...(statement.apr !== undefined && { apr: statement.apr }),
     ...(statement.creditLimit !== undefined && { creditLimit: statement.creditLimit }),
+    // An older statement doesn't take the place of what the newest one asks.
+    ...(statement.minPayment && statement.dueDate && statement.dueDate > (account.dueDate ?? '') && { minPayment: statement.minPayment, dueDate: statement.dueDate }),
   };
   if (!isNew && statement.to <= account.balanceDate) return { ...account, ...facts };
   const owed = -statement.closing;
@@ -401,7 +403,7 @@ export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
   /** The account without what this statement said. Its number and rate go too, unless a newer one repeated them. */
   const without = (account: Account | null, next: boolean): Account | null => {
     const left = leftByThis(account) ? found : account;
-    return left && found && next ? { ...left, last4: found.last4, apr: found.apr, creditLimit: found.creditLimit } : left;
+    return left && found && next ? { ...left, last4: found.last4, apr: found.apr, creditLimit: found.creditLimit, minPayment: found.minPayment, dueDate: found.dueDate } : left;
   };
 
   // Newer ones remember how this one left things. From now on they remember how things were before it.

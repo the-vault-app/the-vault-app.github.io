@@ -1,5 +1,6 @@
 import type { Account, Id, Recurring, Transaction } from '../data/model';
-import { addDays, diffDays, type ISODate } from './dates';
+import { addDays, diffDays, type ISODate, maxDate } from './dates';
+import { interestFor } from './debt';
 import type { Cents } from './money';
 import { duesOf } from './repeats';
 import type { DatedMoney } from './weekly';
@@ -25,7 +26,7 @@ export function balanceOf(account: Account, txs: Iterable<Transaction>): Cents {
 export interface CardState {
   /** Total owed. Below zero when the card was overpaid. */
   owed: Cents;
-  /** Old debt, kept out of safe-to-spend. Only its monthly payment counts. */
+  /** Old debt, kept out of safe-to-spend. Only its monthly payment counts. Below zero when its interest was paid before the bank added it. */
   carried: Cents;
   /** New purchases not paid off yet. These count at once. */
   fresh: Cents;
@@ -37,21 +38,46 @@ interface CardOptions {
   until?: ISODate;
 }
 
+/** A debt as interest sees it. */
+export interface Accrued {
+  /** What interest is counted on. For a card, the old debt and the interest it owed at the last payment. */
+  bearing: Cents;
+  /** Interest that built up on it by `since`. */
+  accrued: number;
+  since: ISODate;
+}
+
 /** Follows a card since its last known balance, keeping old debt and new purchases apart. */
-export function cardState(card: Account, txs: Iterable<Transaction>, { plannedPayments, until }: CardOptions = {}): CardState {
+export function cardState(card: Account, txs: Iterable<Transaction>, options?: CardOptions): CardState {
+  const { owed, carried, fresh } = followCard(card, txs, options);
+  return { owed, carried, fresh };
+}
+
+export function followCard(card: Account, txs: Iterable<Transaction>, { plannedPayments, until }: CardOptions = {}): CardState & Accrued {
   const owed = -card.balance;
   let carried = Math.max(0, Math.min(card.carried ?? owed, owed));
   let fresh = owed - carried;
+  // Interest shows up once a month. Until then it's followed apart: what was owed at the last payment, and what came after.
+  let unposted = 0;
+  let accrued = 0;
+  let since = card.balanceDate;
   const later = [...txs]
     .filter((tx) => tx.accountId === card.id && isAfterBalance(card, tx) && (!until || tx.date <= until))
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.createdAt - b.createdAt));
   for (const tx of later) {
+    accrued += interestFor(carried + unposted, card.apr, Math.max(0, diffDays(since, tx.date)));
+    since = maxDate(since, tx.date);
     if (tx.cents < 0 && (tx.merchant === 'interest' || tx.merchant === 'fee')) {
       carried -= tx.cents;
+      if (tx.merchant === 'interest') unposted = accrued = 0;
     } else if (tx.cents > 0 && tx.kind === 'transfer') {
-      const planned = Math.min(plannedPayments?.get(tx.id) ?? 0, tx.cents, carried);
+      const planned = Math.max(0, Math.min(plannedPayments?.get(tx.id) ?? 0, tx.cents, carried + unposted + Math.round(accrued)));
+      if (planned) {
+        unposted += Math.round(accrued);
+        accrued = 0;
+      }
       const onNew = Math.min(tx.cents - planned, Math.max(0, fresh));
-      const onOld = Math.min(tx.cents - planned - onNew, carried - planned);
+      const onOld = Math.max(0, Math.min(tx.cents - planned - onNew, carried - planned));
       carried -= planned + onOld;
       fresh -= tx.cents - planned - onOld;
     } else {
@@ -64,19 +90,23 @@ export function cardState(card: Account, txs: Iterable<Transaction>, { plannedPa
       }
     }
   }
-  return { owed: carried + fresh, carried, fresh };
+  return { owed: carried + fresh, carried, fresh, bearing: Math.max(0, carried + unposted), accrued, since };
 }
 
 /** What a loan stands at after these payments, oldest first. Interest builds up by the day, so this is an estimate until the next real balance. */
 export function loanNow(loan: Account, payments: readonly DatedMoney[]): Cents {
+  const { owed } = followLoan(loan, payments);
+  return owed === 0 ? 0 : -owed;
+}
+
+export function followLoan(loan: Account, payments: readonly DatedMoney[]): { owed: Cents } & Accrued {
   let owed = -loan.balance;
   let since = loan.balanceDate;
   for (const { date, cents } of payments) {
-    const interest = Math.round((owed * (loan.apr ?? 0) * diffDays(since, date)) / 36500);
-    owed = Math.max(0, owed + interest - cents);
+    owed = Math.max(0, owed + Math.round(interestFor(owed, loan.apr, diffDays(since, date))) - cents);
     since = date;
   }
-  return owed === 0 ? 0 : -owed;
+  return { owed, bearing: owed, accrued: 0, since };
 }
 
 /** Cash never goes below zero. Spending more than the wallet held means there was cash the app didn't know about. */

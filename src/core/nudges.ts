@@ -10,6 +10,7 @@ export type Nudge =
   | { id: 'payday'; date: ISODate; cents: Cents; typedAfter: boolean }
   | { id: 'check'; why: 'week' | 'old' }
   | { id: 'card-bill'; card: Account }
+  | { id: 'minimum'; card: Account; due: ISODate; asked: Cents }
   | { id: 'start-pay'; tx: Transaction }
   | { id: 'stop-pay'; since: ISODate }
   | { id: 'stretch'; target: ISODate }
@@ -41,6 +42,9 @@ export function nudges(data: VaultData, summary: Summary, now: number): Nudge[] 
   // Old card debt is kept out of the number, so its monthly payment has to be in it.
   const unplanned = accounts.find(({ account, card }) => card && card.carried > 0 && ![...data.recurring.values()].some(({ debtId }) => debtId === account.id));
   if (unplanned) found.push({ id: 'card-bill', card: unplanned.account });
+
+  const raised = summary.debts.find((debt) => debt.raised);
+  if (raised) found.push({ id: 'minimum', card: raised.account, ...raised.raised! });
 
   const lastPay = txs.find((tx) => tx.kind === 'income' && tx.incomeType === 'pay');
   if (settings.mode === 'savings') {

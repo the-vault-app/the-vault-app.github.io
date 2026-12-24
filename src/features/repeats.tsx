@@ -82,7 +82,7 @@ export function Repeats() {
                   <>
                     {t.cadence[repeat.cadence]}
                     <br />
-                    {missingSince ? <span className="warn">{t.repeats.missing(near(missingSince, today, 'after'))}</span> : t.repeats.next(near(next, today, 'on'))}
+                    {missingSince ? <span className="warn">{t.repeats.missing(near(missingSince, today, 'after'))}</span> : next ? t.repeats.next(near(next, today, 'on')) : t.repeats.paidOff}
                   </>
                 }
                 value={money(cents)}

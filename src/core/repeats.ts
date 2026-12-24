@@ -184,6 +184,8 @@ export interface Due {
   from: Recurring['from'];
   /** It was due before you changed the payment. */
   earlier: boolean;
+  /** The bank's minimum, for a later month than the one it was printed for: it shrinks with the debt. */
+  shrinks: boolean;
 }
 
 /** Every date from `from` to `to`. Changing a debt's payment starts with the next one: the dates before it stay as they were. */
@@ -192,12 +194,12 @@ export function duesOf(repeat: Recurring, from: ISODate, to: ISODate): Due[] {
   let start = from;
   for (const [i, terms] of (repeat.earlier ?? []).entries()) {
     if (i) start = maxDate(start, terms.anchor);
-    for (const due of occurrences(terms, start, minDate(to, terms.until))) found.push({ due, cents: terms.cents, from: terms.from, earlier: true });
+    for (const due of occurrences(terms, start, minDate(to, terms.until))) found.push({ due, cents: terms.cents, from: terms.from, earlier: true, shrinks: terms.from === 'statement' && due > terms.anchor });
     start = maxDate(from, addDays(terms.until, 1));
   }
   // A changed payment has no dates before the first one it was given.
   if (repeat.earlier?.length) start = maxDate(start, repeat.anchor);
-  for (const due of occurrences(repeat, start, to)) found.push({ due, cents: repeat.cents, from: repeat.from, earlier: false });
+  for (const due of occurrences(repeat, start, to)) found.push({ due, cents: repeat.cents, from: repeat.from, earlier: false, shrinks: repeat.from === 'statement' && due > repeat.anchor });
   return found;
 }
 

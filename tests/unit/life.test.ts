@@ -26,7 +26,7 @@ const workday = (date: ISODate): ISODate => addDays(date, weekday(date) === 6 ? 
 
 const PIANO = makeRepeat({ anchor: '2030-11-08' });
 const MUSIC = makeRepeat({ id: 'music', name: 'Music', merchant: 'spotify', accountId: 'card', categoryId: 'subs', cadence: 'monthly', anchor: '2030-11-12', cents: 1264 });
-const CARD = makeRepeat({ id: 'pay-card', name: '', merchant: 'card-payment', accountId: 'chq', debtId: 'card', cadence: 'monthly', anchor: '2030-11-27', cents: 5000, from: 'statement' });
+const CARD = makeRepeat({ id: 'pay-card', name: '', merchant: 'card-payment', accountId: 'chq', debtId: 'card', cadence: 'monthly', anchor: '2030-11-27', cents: 5000, from: 'you' });
 const START = { chq: 420000, card: -75000, cash: 6000 };
 
 const begin = (): VaultData =>
