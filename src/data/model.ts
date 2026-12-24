@@ -112,6 +112,7 @@ export interface EarlierTerms {
   from: Recurring['from'];
   accountId?: Id | undefined;
   setOn?: ISODate | undefined;
+  plannedOn?: ISODate | undefined;
   /** The last day before you stopped it. After it, only what was really paid counts. */
   stopped?: ISODate | undefined;
 }
@@ -150,6 +151,8 @@ export interface Recurring {
   from: 'found' | 'you' | 'statement';
   /** The day you last set the amount. Payments seen after it adjust the amount by themselves. */
   setOn?: ISODate | undefined;
+  /** The day you last changed its dates, amount or account. What went out before it wasn't for the dates you picked then. */
+  plannedOn?: ISODate | undefined;
   /** Oldest first. A payment you stopped has only these left. */
   earlier?: readonly EarlierTerms[] | undefined;
   /** What went out on days that later balances already hold. */

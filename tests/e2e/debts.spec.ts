@@ -1,6 +1,6 @@
 import { put } from '../../src/data/model';
 import { expect, hands, openSample, test } from './app';
-import { sample } from './sample';
+import { sample, TODAY } from './sample';
 
 test('the debts: what you owe, and when each one ends', async ({ page }) => {
   const t = await openSample(page);
@@ -57,6 +57,20 @@ test('the planner shows what a payment does, and Home shows the same after savin
   await expect(weekly).toHaveText(shown);
   await undo();
   await expect(weekly).toHaveText(before!);
+});
+
+test('all of it, today', async ({ page }) => {
+  const t = await openSample(page);
+  const { bills, row, sheet, button, closed } = hands(page, t);
+  await bills('debts');
+  await row('Scotia credit card').click();
+  await page.getByLabel(t.planner.next).fill(TODAY);
+  await sheet().getByRole('slider').press('End');
+  await expect(sheet().locator('.payoff')).toContainText('Paid off in November 2030');
+  await expect(sheet().locator('.payoff')).toContainText(t.planner.once);
+  await button(t.go.save).click();
+  await closed();
+  await expect(page.locator('main .stat')).toContainText('$3,4');
 });
 
 test('looking around in the planner saves nothing', async ({ page }) => {

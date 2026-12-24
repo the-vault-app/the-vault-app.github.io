@@ -85,10 +85,10 @@ describe('from the least you can pay to all of it', () => {
 describe('saving a plan', () => {
   test('a loan keeps its rhythm, its dates, its account and its name', () => {
     const data = world(plan, chq(), account({ id: 'bmo', bank: 'bmo', balance: 9000 }), loan(100000), loanBill(8000, { accountId: 'bmo' }));
-    const { earlier, setOn, min, max, ...rest } = after(data, 'loan', { cents: 12000 }).recurring.get('pay-loan')!;
+    const { earlier, setOn, plannedOn, min, max, ...rest } = after(data, 'loan', { cents: 12000 }).recurring.get('pay-loan')!;
     const { min: oldMin, max: oldMax, ...before } = data.recurring.get('pay-loan')!;
     expect(rest).toEqual({ ...before, cents: 12000 });
-    expect([oldMin, oldMax, min, max, setOn]).toEqual([8000, 8000, 8000, 12000, NOV_19]);
+    expect([oldMin, oldMax, min, max, setOn, plannedOn]).toEqual([8000, 8000, 8000, 12000, NOV_19, NOV_19]);
     void earlier;
   });
 

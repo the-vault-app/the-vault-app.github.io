@@ -1,6 +1,6 @@
 import { minimumOf } from '../core/debt';
 import { diffDays, type ISODate } from '../core/dates';
-import type { Cents } from '../core/money';
+import { type Cents, sum } from '../core/money';
 import { type DebtView, summarize } from '../core/summary';
 import { editRepeat, type Moment, openPayment, planCardPayment } from './actions';
 import { type Account, applyChanges, type Change, type Id, put, type Recurring, type VaultData } from './model';
@@ -26,6 +26,14 @@ function minimumFor({ minPayment, dueDate }: Account, owed: Cents, next: ISODate
   return minPayment && dueDate && Math.abs(diffDays(dueDate, next)) <= 15 ? Math.min(minPayment, owed) : minimumOf(owed);
 }
 
+/** What is owed before the payment you're changing. The one you planned today for today is already off the debt. */
+function owedBefore(data: VaultData, debtId: Id, shown: ISODate | undefined, today: ISODate): Cents {
+  const { debts, billsBetween } = summarize(data, today);
+  const owed = debts.find(({ account }) => account.id === debtId)?.owed ?? 0;
+  const gone = shown === today ? billsBetween(today, today).filter(({ repeat, status }) => repeat.debtId === debtId && status === 'assumed') : [];
+  return owed + sum(gone.map(({ cents }) => cents));
+}
+
 /** The changes that make a draft real. The same ones make the preview, so what you see is what you get. */
 export function planDebt(data: VaultData, debtId: Id, { cents, minimum = false, next, payFrom, apr }: DebtDraft, moment: Moment): Change[] {
   const account = data.account.get(debtId);
@@ -38,18 +46,30 @@ export function planDebt(data: VaultData, debtId: Id, { cents, minimum = false, 
   if (!due) return rate;
   const same = bill && due === shown && (payFrom ?? bill.accountId) === bill.accountId && (minimum ? bill.from === 'statement' : bill.from !== 'statement' && bill.cents === cents);
   if (same) return rate;
-  const amount = minimum ? minimumFor(account, debtIn(data, debtId, moment.today)?.owed ?? 0, due) : cents;
+  const amount = minimum ? minimumFor(account, owedBefore(data, debtId, shown, moment.today), due) : cents;
   return [...rate, ...planCardPayment(data, debtId, { cents: amount, next: due, payFrom, minimum }, moment)];
 }
 
+const MORE_THAN_ANY_DEBT: Cents = 1e11;
+
 /** From the least that makes sense to all of it, interest up to the payment day included. Null when there is nothing to choose. */
 export function paymentRange(data: VaultData, debtId: Id, draft: Omit<DebtDraft, 'cents' | 'minimum'>, moment: Moment): { least: Cents; all: Cents } | null {
+  const { today } = moment;
   const isCard = data.account.get(debtId)?.type === 'card';
-  const debt = debtIn(applyChanges(data, planDebt(data, debtId, { ...draft, cents: 0, minimum: isCard }, moment)), debtId, moment.today);
-  if (!debt?.next || !debt.plan) return null;
-  const { cents, left, interest } = debt.next;
-  const all = cents + left;
-  return { least: isCard ? cents : Math.min(all, debt.plan.cents, Math.max(500, Math.ceil(interest / 500) * 500)), all };
+  const bill = billOf(data, debtId);
+  const due = (isCard && draft.next) || (bill && openPayment(data, bill, today));
+  if (!due) return null;
+  /** What really goes out on that day, which can be today. */
+  const goesOut = (cents: Cents, minimum = false): Cents => {
+    const { billsBetween } = summarize(applyChanges(data, planDebt(data, debtId, { ...draft, cents, minimum }, moment)), today);
+    return billsBetween(due, due).find(({ repeat, status }) => repeat.debtId === debtId && status !== 'paid')?.cents ?? 0;
+  };
+  const all = goesOut(MORE_THAN_ANY_DEBT);
+  if (!all) return null;
+  if (isCard) return { least: goesOut(0, true), all };
+  const debt = debtIn(applyChanges(data, planDebt(data, debtId, { ...draft, cents: 0 }, moment)), debtId, today);
+  const interest = debt?.payoff?.payments.find(({ date }) => date === due)?.interest ?? 0;
+  return { least: Math.min(all, debt?.plan?.cents ?? all, Math.max(500, Math.ceil(interest / 500) * 500)), all };
 }
 
 const STEPS: readonly (readonly [below: Cents, step: Cents])[] = [[20000, 500], [50000, 1000], [100000, 2500], [500000, 10000], [Infinity, 50000]];

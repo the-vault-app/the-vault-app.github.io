@@ -2,7 +2,7 @@ import type { Account, Id, Recurring, Transaction } from '../data/model';
 import { addDays, diffDays, type ISODate, maxDate } from './dates';
 import { interestFor } from './debt';
 import type { Cents } from './money';
-import { duesOf, onDay } from './repeats';
+import { datesNear, hasDates, payerOn } from './repeats';
 import type { DatedMoney } from './weekly';
 
 /** A purchase can take this many days to show up at the bank. */
@@ -185,9 +185,9 @@ export function missingSides(accounts: readonly Account[], txs: readonly Transac
     const twin = (accountId: Id): Transaction => ({ ...tx, id: `${tx.id}:twin`, accountId, cents: -tx.cents });
     if (onCard(tx)) {
       // Any account is better than none: the money did leave. Without one it still proves the payment.
-      const plan = repeats.find(({ debtId, status }) => debtId === tx.accountId && status === 'confirmed');
-      const planned = plan && payers.find(({ id }) => id === onDay(plan, tx.date).accountId);
-      const bankSide = twin((planned ?? payers.find(sameBank) ?? payers[0])?.id ?? '');
+      const plan = repeats.find((repeat) => repeat.debtId === tx.accountId && hasDates(repeat));
+      const planned = plan && payerOn(plan, tx.date);
+      const bankSide = twin((payers.find(({ id }) => id === planned) ?? payers.find(sameBank) ?? payers[0])?.id ?? '');
       twins.push(bankSide);
       cardSide.set(bankSide.id, tx);
     } else {
@@ -207,8 +207,8 @@ function cardPaidBy(tx: Transaction, cards: readonly Account[], sameBank: readon
   const known = cards.find(({ id }) => id === linked);
   if (known || sameBank.length < 2) return known ?? sameBank[0];
   const rank = (card: Account): number[] => {
-    const bill = repeats.find(({ debtId, status }) => debtId === card.id && status === 'confirmed');
-    const near = bill && duesOf(bill, addDays(tx.date, -20), addDays(tx.date, 20)).map(({ due, cents }) => ({ off: Math.abs(diffDays(due, tx.date)), exact: cents === -tx.cents }));
+    const bill = repeats.find((repeat) => repeat.debtId === card.id && hasDates(repeat));
+    const near = bill && datesNear(bill, tx.date, 20).map(({ due, cents }) => ({ off: Math.abs(diffDays(due, tx.date)), exact: cents === -tx.cents }));
     return [near?.some(({ exact }) => exact) ? 0 : 1, Math.min(99, ...(near ?? []).map(({ off }) => off)), card.balance < 0 ? 0 : 1];
   };
   const ranked = sameBank.map((card) => ({ card, at: rank(card) }));

@@ -3,7 +3,7 @@ import { addDays, diffDays, type ISODate } from '../core/dates';
 import { type Identity, identify, isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
 import { findPayments, LATE_DAYS, openAccounts } from '../core/payments';
-import { changeFrom, linkRepeats, provesPayment } from '../core/repeats';
+import { changeFrom, hasDates, linkRepeats, provesPayment } from '../core/repeats';
 import { cadenceDays } from '../core/schedule';
 import { fold } from '../core/text';
 import { deleteAccount } from '../data/actions';
@@ -288,9 +288,7 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
 
   const oldBill = [...data.recurring.values()].find((bill) => bill.debtId === account.id);
   const after = applyChanges(data, changes);
-  const confirmedBills = [...data.recurring.values()].filter(({ status }) => status === 'confirmed');
-  const { planned } = findPayments(openAccounts([...data.account.values(), ...(existing ? [] : [account])]), [...after.transaction.values()], confirmedBills);
-  const updated = nextAccount(statement, account, !existing, [...after.transaction.values()], planned, at);
+  const updated = nextAccount(statement, account, existing ? after : null, at);
   changes.push(put('account', updated));
   for (const snapshot of snapshotsOf(statement, account.id)) if (!data.snapshot.has(snapshot.id)) changes.push(put('snapshot', snapshot));
 
@@ -341,18 +339,11 @@ const factsOf = ({ last4, apr, creditLimit, minPayment, dueDate }: ParsedStateme
 });
 
 /** Moves the known balance to the end of the statement, unless you typed a newer one. */
-function nextAccount(statement: ParsedStatement, account: Account, isNew: boolean, txs: Transaction[], plannedPayments: ReadonlyMap<string, Cents>, at: number): Account {
+function nextAccount(statement: ParsedStatement, account: Account, known: VaultData | null, at: number): Account {
   const { minPayment, dueDate, ...rest } = factsOf(statement);
   // An older statement doesn't take the place of what the newest one asks.
   const facts: CardFacts = { ...rest, ...(dueDate && dueDate > (account.dueDate ?? '') && { minPayment, dueDate }) };
-  if (!isNew && statement.to <= account.balanceDate) return { ...account, ...facts };
-  const owed = -statement.closing;
-  const carried =
-    statement.type !== 'card'
-      ? undefined
-      : isNew || account.balanceDate > statement.to
-        ? Math.max(0, owed)
-        : Math.max(0, Math.min(owed, cardState(account, txs, { plannedPayments, until: statement.to }).carried));
+  if (known && statement.to <= account.balanceDate) return { ...account, ...facts };
   return {
     ...account,
     ...facts,
@@ -360,8 +351,17 @@ function nextAccount(statement: ParsedStatement, account: Account, isNew: boolea
     balanceDate: statement.to,
     balanceAt: at,
     balanceFrom: 'statement',
-    ...(carried !== undefined && { carried }),
+    ...(statement.type === 'card' && { carried: carriedAt(statement, known && account, known) }),
   };
+}
+
+/** The old debt in what a card statement ends on: the rest is purchases made since `before`. All of it when nothing is known from before. */
+function carriedAt({ closing, to }: Pick<ParsedStatement, 'closing' | 'to'>, before: Account | null, data: VaultData | null): Cents {
+  const owed = Math.max(0, -closing);
+  if (!before || !data) return owed;
+  const txs = [...data.transaction.values()];
+  const { planned } = findPayments(openAccounts(data.account.values()), txs, [...data.recurring.values()].filter(hasDates));
+  return Math.max(0, Math.min(owed, cardState(before, txs, { plannedPayments: planned, until: to }).carried));
 }
 
 function snapshotsOf(statement: ParsedStatement, accountId: string): BalanceSnapshot[] {
@@ -484,10 +484,12 @@ export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
   const account = data.account.get(batch.accountId);
   if (!account) return changes;
   let back = without(account, !newer.length, others);
-  // When its balance came from this statement, it goes back to the newest one that's left.
-  for (const { to, closing, at } of leftByThis(account) ? others : []) {
+  // When its balance came from this statement, it goes back to the newest one that's left, one statement after the other.
+  const left = applyChanges(data, changes);
+  for (const other of leftByThis(account) ? [...others].sort((a, b) => (a.to < b.to ? -1 : 1)) : []) {
+    const { to, closing, at } = other;
     if (back && back.balanceDate >= to) continue;
-    back = { ...account, ...factsWithout(batch, account, others), balance: closing, balanceDate: to, balanceAt: at, ...(account.type === 'card' && { carried: Math.max(0, -closing) }) };
+    back = { ...account, ...factsWithout(batch, account, others), balance: closing, balanceDate: to, balanceAt: at, ...(account.type === 'card' && { carried: carriedAt(other, back, left) }) };
   }
   if (back) return back === account ? changes : [...changes, put('account', { ...back, name: account.name, spendable: account.spendable })];
   const inUse = [...applyChanges(data, changes).transaction.values()].some((tx) => tx.accountId === account.id);

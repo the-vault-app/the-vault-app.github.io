@@ -193,6 +193,9 @@ export interface Due {
   shrinks: boolean;
 }
 
+/** A bill has no dates before the first one it was given. */
+export const firstDue = ({ earlier, anchor }: Recurring): ISODate => earlier?.[0]?.anchor ?? anchor;
+
 /** Every date from `from` to `to`. Changing a debt's payment starts with the next one: the dates before it stay as they were. */
 export function duesOf(repeat: Recurring, from: ISODate, to: ISODate): Due[] {
   const found: Due[] = [];
@@ -210,21 +213,27 @@ export function duesOf(repeat: Recurring, from: ISODate, to: ISODate): Due[] {
 }
 
 /** How a bill was up to `until`. */
-export function termsUntil({ earlier = [], cadence, anchor, day, cents, from, accountId, setOn }: Recurring, until: ISODate): Recurring['earlier'] {
-  const terms = [...earlier, { until, cadence, anchor, day, cents, from, accountId, setOn }].map((one) => ({ ...one, until: minDate(one.until, until) }));
+export function termsUntil({ earlier = [], cadence, anchor, day, cents, from, accountId, setOn, plannedOn }: Recurring, until: ISODate): Recurring['earlier'] {
+  const terms = [...earlier, { until, cadence, anchor, day, cents, from, accountId, setOn, plannedOn }].map((one) => ({ ...one, until: minDate(one.until, until) }));
   // Terms that never had a date leave nothing behind. Their first one was only a plan.
   const used = terms.filter((one, i) => occurrences(one, i ? maxDate(one.anchor, addDays(terms[i - 1]!.until, 1)) : one.anchor, one.until).length);
   return used.length ? used : undefined;
 }
 
-/** Changes a bill from the day after `until`. */
-export function changeFrom(old: Recurring, next: Recurring, until: ISODate): Recurring {
+/** Changes a bill from the day after `until`. `today` when you're the one who changes it. */
+export function changeFrom(old: Recurring, next: Recurring, until: ISODate, today?: ISODate): Recurring {
   const same = (['cents', 'cadence', 'anchor', 'day', 'from', 'accountId'] as const).every((part) => next[part] === old[part]);
-  return { ...next, earlier: same ? old.earlier : termsUntil(old, until) };
+  return same ? { ...next, plannedOn: old.plannedOn, earlier: old.earlier } : { ...next, plannedOn: today, earlier: termsUntil(old, until) };
 }
 
 /** A bill as it was on one of its dates. */
 export const onDay = (repeat: Recurring, due: ISODate): Omit<EarlierTerms, 'until'> => repeat.earlier?.find(({ until }) => due <= until) ?? repeat;
+
+/** Whether a date was only picked after that day. Money that was gone by then went to an earlier one. */
+function isPickedAfter(repeat: Recurring, due: ISODate, day: ISODate): boolean {
+  const { plannedOn } = onDay(repeat, due);
+  return !!plannedOn && day < plannedOn;
+}
 
 export interface PaymentMatch {
   repeatId: Id;
@@ -261,55 +270,83 @@ function couldPay(repeat: Recurring, tx: Transaction, cardOf: ReadonlyMap<Id, Id
 }
 
 /** How far from its date a payment can be. */
-const reachOf = ({ merchant, cadence }: Recurring): number => (merchant === 'card-payment' ? 15 : DRIFT[cadence] + 2);
+const reachOf = (repeat: Recurring, due: ISODate): number => (repeat.merchant === 'card-payment' ? 15 : DRIFT[onDay(repeat, due).cadence] + 2);
+
+/** The account a card's plan was paid from on a day. None before there was a plan. */
+export function payerOn(plan: Recurring, day: ISODate): Id | undefined {
+  const [near] = datesNear(plan, day, 15);
+  if (near) return near.accountId;
+  if (day < firstDue(plan)) return undefined;
+  const then = [...(plan.earlier ?? []), plan].filter(({ plannedOn }) => !plannedOn || plannedOn <= day);
+  return (then.find((terms) => 'until' in terms && day <= terms.until) ?? then.at(-1))?.accountId;
+}
+
+/** The dates of a card's plan that a payment on that day can be for, the closest one first. */
+export const datesNear = (plan: Recurring, day: ISODate, reach: number): Due[] =>
+  duesOf(plan, maxDate(firstDue(plan), addDays(day, -reach)), addDays(day, reach))
+    .filter(({ due }) => !isPickedAfter(plan, due, day))
+    .sort((a, b) => Math.abs(diffDays(a.due, day)) - Math.abs(diffDays(b.due, day)));
 
 /** Whether it is the last payment of a loan. That one can be smaller than the others, and is only known by following the loan to its end. */
 export const isLastPayment = (repeat: Recurring, due: ISODate, tx: Transaction, cents: Cents): boolean =>
   tx.cents < 0 &&
   tx.kind !== 'income' &&
-  Math.abs(diffDays(due, tx.date)) <= reachOf(repeat) &&
+  Math.abs(diffDays(due, tx.date)) <= reachOf(repeat, due) &&
   (repeat.merchant ? tx.merchant === repeat.merchant && isNear(-tx.cents, cents) : couldPay(repeat, tx, new Map(), { cents, accountId: undefined }));
 
-/** Says which payments belong to which confirmed bill. Each due date takes one payment, the closest. `cardOf` knows which card a payment went to. */
+/** Says which payments belong to which confirmed bill. Each due date takes one payment, the closest one of all bills together. `cardOf` knows which card a payment went to. */
 export function matchPayments(txs: readonly Transaction[], repeats: readonly Recurring[], cardOf: ReadonlyMap<Id, Id> = new Map()): PaymentMatch[] {
   const matches: PaymentMatch[] = [];
   const used = new Set<Id>();
+  const taken = new Set<string>();
   const payments = txs.filter((tx) => tx.cents < 0 && tx.kind !== 'income').sort(byDate);
-  for (const repeat of repeats) {
-    if (!hasDates(repeat)) continue;
-    const taken = new Set<ISODate>();
-    const take = (candidates: readonly Transaction[], reach: number, fits = (_: Transaction, __: Due) => true) => {
-      if (!candidates.length) return;
-      const pairs = duesOf(repeat, addMonths(candidates[0]!.date, -1), addMonths(candidates.at(-1)!.date, 1))
-        .flatMap((date) => candidates.map((tx) => ({ date, due: date.due, tx, off: Math.abs(diffDays(date.due, tx.date)) })))
-        .filter(({ off, tx, date }) => off <= reach && fits(tx, date))
-        .sort((a, b) => a.off - b.off);
-      for (const { due, tx } of pairs) {
-        if (taken.has(due) || used.has(tx.id)) continue;
-        taken.add(due);
-        used.add(tx.id);
-        matches.push({ repeatId: repeat.id, due, tx });
-      }
-    };
+  const match = (repeat: Recurring, due: ISODate, tx: Transaction) => {
+    taken.add(`${repeat.id}|${due}`);
+    used.add(tx.id);
+    matches.push({ repeatId: repeat.id, due, tx });
+  };
+  interface Pair {
+    repeat: Recurring;
+    date: Due;
+    tx: Transaction;
+    /** Days between the two. */
+    off: number;
+    /** The date was picked after this money was gone. */
+    after: boolean;
+  }
+  const pairsOf = (repeat: Recurring, candidates: readonly Transaction[], reach: (due: ISODate) => number): Pair[] => {
+    if (!candidates.length) return [];
+    const first = repeat.earlier?.[0] ?? repeat;
+    return duesOf(repeat, addMonths(candidates[0]!.date, -1), addMonths(candidates.at(-1)!.date, 1)).flatMap((date) => {
+      const most = reach(date.due);
+      // The first terms also say which older payments were for this bill. A card's plan is only about what comes next.
+      const any = repeat.merchant !== 'card-payment' && onDay(repeat, date.due) === first;
+      return candidates
+        .map((tx): Pair => ({ repeat, date, tx, off: Math.abs(diffDays(date.due, tx.date)), after: !any && isPickedAfter(repeat, date.due, tx.date) }))
+        .filter(({ off }) => off <= most);
+    });
+  };
+  const takeClosest = (pairs: Pair[]) => {
+    for (const { repeat, date, tx } of pairs.sort((a, b) => Number(a.after) - Number(b.after) || a.off - b.off)) if (!taken.has(`${repeat.id}|${date.due}`) && !used.has(tx.id)) match(repeat, date.due, tx);
+  };
+
+  const bills = repeats.filter(hasDates);
+  for (const repeat of bills) {
     // What you linked by hand comes first, however far from the date.
     const linked = payments.filter((tx) => tx.recurringId === repeat.id);
-    for (const tx of linked) {
-      // A second one for the same date is the rest of it.
-      if (!tx.due || !duesOf(repeat, tx.due, tx.due).length) continue;
-      taken.add(tx.due);
-      used.add(tx.id);
-      matches.push({ repeatId: repeat.id, due: tx.due, tx });
-    }
-    take(linked, cadenceDays(repeat.cadence));
-    for (const tx of linked) {
-      if (used.has(tx.id)) continue;
-      used.add(tx.id);
-      matches.push({ repeatId: repeat.id, due: tx.date, tx });
-    }
-    const fits = (tx: Transaction, date: Terms) => couldPay(repeat, tx, cardOf, date);
-    const terms = [repeat, ...(repeat.earlier ?? [])];
-    take(payments.filter((tx) => !tx.recurringId && terms.some((one) => fits(tx, one))), reachOf(repeat), fits);
+    // A second one for the same date is the rest of it.
+    for (const tx of linked) if (tx.due && duesOf(repeat, tx.due, tx.due).length) match(repeat, tx.due, tx);
+    takeClosest(pairsOf(repeat, linked, (due) => cadenceDays(onDay(repeat, due).cadence)));
+    for (const tx of linked) if (!used.has(tx.id)) match(repeat, tx.date, tx);
   }
+  takeClosest(
+    bills.flatMap((repeat) => {
+      const terms = [repeat, ...(repeat.earlier ?? [])];
+      const candidates = payments.filter((tx) => !tx.recurringId && terms.some((one) => couldPay(repeat, tx, cardOf, one)));
+      const isAhead = ({ after, date }: Pair) => after && repeat.merchant === 'card-payment' && date.due >= firstDue(repeat);
+      return pairsOf(repeat, candidates, (due) => reachOf(repeat, due)).filter((pair) => couldPay(repeat, pair.tx, cardOf, pair.date) && !isAhead(pair));
+    }),
+  );
   return matches;
 }
 

@@ -133,6 +133,7 @@ function Planner({ account, debt, onClose }: { account: Account; debt: DebtView;
   const { t, money, dollars } = useLang();
   const short = useShort();
   const pace = usePace();
+  const month = useMonth();
   const rateText = useRate();
   const { id } = account;
   const isCard = account.type === 'card';
@@ -202,6 +203,13 @@ function Planner({ account, debt, onClose }: { account: Account; debt: DebtView;
               other={other?.payoff ? { payoff: other.payoff, label: isCard ? t.debts.minimum : t.planner.now } : undefined}
             />
           )}
+        </Tile>
+      )}
+      {/* All of it today: nothing is left to follow. */}
+      {draft && !shown && (
+        <Tile className="payoff">
+          <h3 role="status">{t.debts.ends(month(summary.today))}</h3>
+          <p className="mute small">{t.planner.once}</p>
         </Tile>
       )}
       {draft && <Effect before={summary} after={after} />}

@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'vitest';
 import { addDays, addMonths, type ISODate } from '../../src/core/dates';
+import { onDay } from '../../src/core/repeats';
 import { summarize } from '../../src/core/summary';
 import { addAccount, addLoan, addRepeat, editRepeat, payBill, quickAdd, setBalances, stopRepeat } from '../../src/data/actions';
 import type { VaultData } from '../../src/data/model';
 import { planDebt } from '../../src/data/planner';
 import { reviewStatement, saveReview, undoImport } from '../../src/sources/ingest';
+import type { ParsedLine, ParsedStatement } from '../../src/sources/types';
 import { account, and, settings, world } from '../fixtures/world';
 
 /**
@@ -18,7 +20,7 @@ const random = (seed: number) => () => {
   return seed / 4294967296;
 };
 
-function wander(seed: number, days = 100): string[] {
+function wander(seed: number, papers = false, days = 100): string[] {
   const next = random(seed * 7919);
   const pick = <T,>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
   const cents = (from: number, to: number) => from + Math.floor(next() * (to - from));
@@ -44,6 +46,38 @@ function wander(seed: number, days = 100): string[] {
     return { summary, balances: Object.fromEntries(summary.accounts.map(({ account: { id }, balance, card }) => [id, `${balance}${card ? ` ${card.carried}` : ''}`])), available: summary.money.available };
   };
   const steps: string[] = [];
+
+  // What the bank prints: the payments the app expects, some a few days late, what was typed, and now and then a card payment nobody told the app about.
+  const ended = new Map(['chq', 'bmo', ...cards].map((id) => [id, { to: START, closing: data.account.get(id)!.balance }]));
+  const delays = new Map<string, number>();
+  const untold: { date: ISODate; payer: string; card: string; cents: number }[] = [];
+  const printed = (place: string, to: ISODate, today: ISODate): ParsedStatement | null => {
+    const last = ended.get(place)!;
+    if (to <= last.to) return null;
+    const from = addDays(last.to, 1);
+    const lines: ParsedLine[] = [];
+    const add = (date: ISODate, amount: number, type: string, text: string) => date >= from && date <= to && lines.push({ date, type, text, cents: amount });
+    const isCard = cards.includes(place);
+    const payment = (date: ISODate, amount: number) => (isCard ? add(date, amount, '', 'PAIEMENT MERCI PAYMENT THANK YOU') : add(date, -amount, 'Pment Crt Cr./LDC', ''));
+    for (const { repeat, due, cents: amount, status } of look(today).summary.billsBetween(START, today)) {
+      if (status !== 'assumed') continue;
+      const key = `${repeat.id}|${due}`;
+      if (!delays.has(key)) delays.set(key, pick([0, 0, 0, 1, 2, 3]));
+      const [date, payer] = [addDays(due, delays.get(key)!), onDay(repeat, due).accountId ?? 'chq'];
+      if (repeat.debtId === place || (payer === place && cards.includes(repeat.debtId ?? ''))) payment(date, amount);
+      else if (payer === place) add(date, -amount, '', `${repeat.name} NORD MAGOG`);
+    }
+    for (const tx of data.transaction.values()) {
+      if (tx.source !== 'quick') continue;
+      if (tx.accountId === place) add(tx.date, tx.cents, tx.merchant === 'card-payment' ? 'Pment Crt Cr./LDC' : '', 'BOUTIQUE NORD MAGOG');
+      else if (isCard && data.recurring.get(tx.recurringId ?? '')?.debtId === place) payment(tx.date, -tx.cents);
+    }
+    for (const one of untold) if (one.payer === place || one.card === place) payment(one.date, one.cents);
+    const closing = last.closing + lines.reduce((sum, line) => sum + line.cents, 0);
+    ended.set(place, { to, closing });
+    const { bank, last4 = place === 'chq' ? '1122' : '3344' } = data.account.get(place)!;
+    return { bank: bank as 'scotia', type: isCard ? 'card' : 'chequing', last4, from, to, opening: last.closing, closing, offBy: 0, lines: lines.sort((a, b) => (a.date < b.date ? -1 : 1)) };
+  };
   const say = (what: string) => wrong.push(`life ${seed}: ${what}\n    after ${steps.slice(-5).join(' / ')}`);
 
   for (let i = 0; i < days; i++) {
@@ -131,6 +165,21 @@ function wander(seed: number, days = 100): string[] {
         if (JSON.stringify([was.balances, was.available]) !== JSON.stringify([is.balances, is.available])) say('a statement left something behind');
         data = added;
       }
+    } else if (papers && roll < 0.56) {
+      const card = pick(cards);
+      if (debt === card) untold.push({ date: today, payer: card === cards[0] ? 'chq' : 'bmo', card, cents: cents(500, 15000) });
+    } else if (papers && roll < 0.66) {
+      const place = pick(['chq', 'bmo', ...cards]);
+      const file = printed(place, addDays(today, -cents(0, 4)), today);
+      if (file) {
+        steps.push(`${today} ${file.type} ${place.slice(0, 4)} to ${file.to}: ${file.lines.map((line) => `${line.date.slice(5)} ${line.cents}`).join(', ')}`);
+        const review = reviewStatement(file, data, { hash: `p${i}`, at: moment.now, into: undefined } as never);
+        const added = and(data, ...saveReview(review));
+        data = and(added, ...undoImport(review.batch, added));
+        const is = look(today);
+        if (JSON.stringify([before.balances, before.available]) !== JSON.stringify([is.balances, is.available])) say(`a statement left something behind: ${JSON.stringify([before.balances, before.available])} became ${JSON.stringify([is.balances, is.available])}`);
+        data = added;
+      }
     }
 
     // What it says goes out tomorrow is what goes out tomorrow.
@@ -155,6 +204,35 @@ function wander(seed: number, days = 100): string[] {
     }
     if (wrong.length) break;
   }
+
+  // Two more statements of each account, added in any order. Without the newest one of an account, it is as if it was never there.
+  const end = addDays(START, days - 1);
+  if (papers && !wrong.length) {
+    const files = ['chq', 'bmo', ...cards].flatMap((place) => [printed(place, addDays(end, -12), end), printed(place, end, end)].filter((one) => one !== null).map((one) => ({ one, place })));
+    const order = files.map((file) => ({ ...file, at: next() })).sort((a, b) => a.at - b.at);
+    const out = order.filter(({ one, place }) => !order.some((other) => other.place === place && other.one.to > one.to));
+    const gone = pick(out);
+    const addAll = (list: typeof order) => {
+      let batch: ReturnType<typeof reviewStatement>['batch'] | null = null;
+      for (const file of list) {
+        const review = reviewStatement(file.one, data, { hash: `${file.place}${file.one.to}`, at: 2e12 + order.indexOf(file) } as never);
+        if (file === gone) batch = review.batch;
+        data = and(data, ...saveReview(review));
+      }
+      return batch;
+    };
+    if (gone) {
+      const base = data;
+      steps.push(`at the end ${order.map(({ one, place }) => `${place.slice(0, 4)} to ${one.to}`).join(', ')}, without ${gone.place.slice(0, 4)} to ${gone.one.to}`);
+      addAll(order.filter((file) => file !== gone));
+      const never = look(end);
+      data = base;
+      const { id } = addAll(order)!;
+      data = and(data, ...undoImport(data.import.get(id)!, data));
+      const back = look(end);
+      if (JSON.stringify([never.balances, never.available]) !== JSON.stringify([back.balances, back.available])) say(`never there: ${JSON.stringify([never.balances, never.available])}, taken out: ${JSON.stringify([back.balances, back.available])}`);
+    }
+  }
   return wrong;
 }
 
@@ -163,6 +241,12 @@ describe('changing your mind', () => {
   test('never moves money, and what is announced is what happens', { timeout: 200_000 }, () => {
     const wrong: string[] = [];
     for (let seed = FIRST; seed <= LAST; seed++) wrong.push(...wander(seed));
+    expect(wrong.slice(0, Number(process.env.SHOW ?? 6)), `${wrong.length} wrong`).toEqual([]);
+  });
+
+  test('nor does it with what the bank prints in between', { timeout: 200_000 }, () => {
+    const wrong: string[] = [];
+    for (let seed = FIRST; seed <= LAST; seed++) wrong.push(...wander(seed, true));
     expect(wrong.slice(0, Number(process.env.SHOW ?? 6)), `${wrong.length} wrong`).toEqual([]);
   });
 });

@@ -3,7 +3,7 @@ import { missingSides } from './balances';
 import { addDays, type ISODate, maxDate } from './dates';
 import type { Cents } from './money';
 import { knownSpans } from './pace';
-import { duesOf, matchPayments, nextAmount, onDay, type PaymentMatch } from './repeats';
+import { duesOf, firstDue, matchPayments, nextAmount, onDay, type PaymentMatch } from './repeats';
 
 /** Payments due on a weekend or holiday show up a few days later. */
 export const LATE_DAYS = 3;
@@ -48,7 +48,8 @@ export function findPayments(accounts: readonly Account[], txs: readonly Transac
     const side = cardSide.get(tx.id);
     for (const { id } of [tx, ...(side ? [side] : [])]) dueOf.set(id, due);
     const repeat = byId.get(repeatId)!;
-    if (!side || side.accountId !== repeat.debtId) continue;
+    // Before the first date there was no plan yet.
+    if (!side || side.accountId !== repeat.debtId || due < firstDue(repeat)) continue;
     const { cents, from } = duesOf(repeat, due, due)[0] ?? repeat;
     // The minimum changes a little every month. An amount you chose is exact, and so is what you said yourself: anything more is on top.
     planned.set(side.id, Math.min(side.cents, tx.planned ?? (from === 'statement' && side.cents <= cents * 1.2 ? side.cents : cents)));
@@ -141,6 +142,3 @@ export const payerIn = (accounts: readonly Account[]) => {
 
 /** The accounts still in use, in the order you see them. */
 export const openAccounts = (accounts: Iterable<Account>): Account[] => [...accounts].filter(({ closed }) => !closed).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
-
-/** A bill has no dates before the first one it was given. */
-export const firstDue = ({ earlier, anchor }: Recurring): ISODate => earlier?.[0]?.anchor ?? anchor;

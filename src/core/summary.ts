@@ -6,8 +6,8 @@ import { type DebtPayment, interestFor, minimumOf, payOff, type Payoff, payPart 
 import { isOperation } from './merchants';
 import { type Cents, sum } from './money';
 import { knownSpans, type Lasts, moneyLasts, type Pace, weeklyPace } from './pace';
-import { type Bill, findPayments, firstDue, LATE_DAYS, openAccounts, payerIn, paymentBook, waitingIn } from './payments';
-import { duesOf, findRepeats, hasDates, isLastPayment, onDay, type RepeatSuggestion } from './repeats';
+import { type Bill, findPayments, LATE_DAYS, openAccounts, payerIn, paymentBook, waitingIn } from './payments';
+import { duesOf, findRepeats, firstDue, hasDates, isLastPayment, onDay, type RepeatSuggestion } from './repeats';
 import { cadenceDays, nextOccurrence, occurrences, perWeek, yearlyTotal } from './schedule';
 import { freshSettings } from './settings';
 import { type DatedMoney, planWeek, type WeekPlan } from './weekly';
@@ -31,6 +31,8 @@ export interface Unproven {
   accountId: Id;
   repeat: Recurring;
   due: ISODate;
+  /** The day it counts from. Later than `due` when your balance didn't have it yet. */
+  date: ISODate;
   cents: Cents;
   /** You said it isn't out yet, so it isn't taken off your balance. */
   late: boolean;
@@ -199,6 +201,8 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     const cents = paidOn(repeat, due) && !(stopped && due > stopped) ? askedFor(debt, repeat, due, fresh, until) : 0;
     return cents < 100 ? 0 : cents;
   };
+  /** What went out on a date by the time you confirmed the debt. Its new balance doesn't change that. */
+  const wentOut = ({ repeat, due, cents }: Bill, rest: boolean): Cents => repeat.settled?.find((one) => one.due === due && !!one.rest === rest)?.cents ?? (rest ? 0 : cents);
   for (const bill of everyRepeat.flatMap((repeat) => past(repeat, followedFrom)).sort((a, b) => (a.due < b.due ? -1 : 1))) {
     const { repeat, due } = bill;
     const payer = payerOf(onDay(repeat, due));
@@ -230,14 +234,13 @@ export function summarize(data: VaultData, today: ISODate): Summary {
         continue;
       }
     } else if (debt && status === 'assumed') {
-      // You confirmed the debt since. What went out by then stays what it was.
-      cents = repeat.settled?.find((one) => one.due === due && !!one.rest === rest)?.cents ?? (rest ? 0 : cents);
+      cents = wentOut(bill, rest);
       if (!cents) continue;
     }
     passed.push({ repeat, due, cents, status });
     if (status !== 'assumed' && status !== 'late') continue;
     if (payer && (status === 'late' || date > payer.balanceDate)) {
-      unproven.push({ key: `${repeat.id}|${due}`, accountId: payer.id, repeat, due, cents, late: status === 'late' });
+      unproven.push({ key: `${repeat.id}|${due}`, accountId: payer.id, repeat, due, date, cents, late: status === 'late' });
       if (status === 'assumed') assume(bill, payer, date, -cents);
     }
     if (debt && status === 'assumed' && date > debt.balanceDate) {
@@ -368,7 +371,14 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     const within = ({ due }: { due: ISODate }) => from <= due && due <= to;
     // What was really paid also shows for the time before you confirmed the bill.
     const proven = matches.filter(within).map(({ repeatId, due, tx }): Bill => ({ repeat: data.recurring.get(repeatId)!, due, cents: -tx.cents, status: 'paid', tx }));
-    const before = everyRepeat.flatMap((repeat) => past(repeat, from, minDate(to, addDays(followedFrom, -1))));
+    const before = everyRepeat
+      .flatMap((repeat) => past(repeat, from, minDate(to, addDays(followedFrom, -1))))
+      .map((bill): Bill => {
+        const rest = bill.status === 'paid';
+        const status = rest ? statusOf(bill.repeat, bill.due) : bill.status;
+        return status === 'assumed' ? { ...bill, status, tx: undefined, cents: wentOut(bill, rest) } : bill;
+      })
+      .filter(({ cents }) => cents > 0);
     const ahead = upcoming.map((bill): Bill => ({ ...bill, status: 'due' }));
     return [...proven, ...[...before, ...passed].filter(({ status }) => status !== 'paid'), ...ahead].filter(within).sort(byDue);
   };
