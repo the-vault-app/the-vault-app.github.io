@@ -1,12 +1,13 @@
 import { cardState, POSTING_DAYS, shrinkGap } from '../core/balances';
 import { addDays, diffDays, type ISODate } from '../core/dates';
+import { looksMoved } from '../core/goals';
 import { type Identity, identify, isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
 import { findPayments, LATE_DAYS, openAccounts } from '../core/payments';
 import { changeFrom, hasDates, linkRepeats, provesPayment } from '../core/repeats';
 import { cadenceDays } from '../core/schedule';
 import { fold } from '../core/text';
-import { deleteAccount } from '../data/actions';
+import { deleteAccount, evened, relink, unmoved } from '../data/actions';
 import {
   type Account,
   applyChanges,
@@ -111,7 +112,8 @@ function pairOff(typed: readonly Transaction[], lines: readonly ParsedLine[], fi
 
 /** Which lines confirm what you typed: first on this account, then on your other ones, in case you picked the wrong card. */
 function confirmedBy(all: readonly ParsedLine[], account: Account, data: VaultData): Map<ParsedLine, Transaction> {
-  const who = new Map(all.map((line) => [line, identify({ ...line, card: account.type === 'card' }).merchant]));
+  const what = new Map(all.map((line) => [line, identify({ ...line, card: account.type === 'card' })]));
+  const who = (line: ParsedLine) => what.get(line)!.merchant;
   // A bill you said was paid knows its merchant, so it goes first.
   const billOf = ({ recurringId, due }: Transaction) => (recurringId && due ? data.recurring.get(recurringId) : undefined);
   const every = [...data.transaction.values()].filter(({ source }) => source === 'quick' || source === 'pay');
@@ -124,8 +126,8 @@ function confirmedBy(all: readonly ParsedLine[], account: Account, data: VaultDa
       // You may say it days after paying, but last week's payment of a weekly bill is another one.
       const early = Math.min(LATE_DAYS, Math.floor(cadenceDays(bill.cadence) / 7));
       // On another account than the one you said, a price that fits isn't enough.
-      if (tx.accountId !== account.id && who.get(line) !== bill.merchant) return false;
-      return late >= -early && late <= POSTING_DAYS && provesPayment(bill, tx.cents, { cents: line.cents, merchant: who.get(line)! });
+      if (tx.accountId !== account.id && who(line) !== bill.merchant) return false;
+      return late >= -early && late <= POSTING_DAYS && provesPayment(bill, tx.cents, { cents: line.cents, merchant: who(line) });
     },
   );
   const lines = all.filter((line) => !proven.has(line));
@@ -137,13 +139,15 @@ function confirmedBy(all: readonly ParsedLine[], account: Account, data: VaultDa
   const bills = new Set([...data.recurring.values()].filter(({ status }) => status === 'confirmed').map(({ merchant }) => merchant));
   const bought = new Set(
     lines.filter((line) => {
-      const { kind, merchant } = identify({ ...line, card: account.type === 'card' });
+      const { kind, merchant } = what.get(line)!;
       return line.cents < 0 && kind === 'expense' && !isOperation(merchant) && !bills.has(merchant);
     }),
   );
   const fits = (tx: Transaction, line: ParsedLine, close: boolean): boolean => {
     const late = diffDays(tx.date, line.date);
     if (tx.source === 'pay') return Math.abs(late) <= 3 && closePrice(tx, line);
+    // Money you moved for a goal, on any day of the week you said it.
+    if (tx.goal?.with) return line.date >= (tx.since ?? tx.date) && late <= POSTING_DAYS && samePrice(tx, line) && looksMoved(what.get(line)!);
     // The bank shows a purchase from a day before you typed it to five days after.
     return late >= -1 && late <= POSTING_DAYS && (samePrice(tx, line) || (close && tx.kind === 'expense' && closePrice(tx, line)));
   };
@@ -213,6 +217,8 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
   }
 
   const confirmed = confirmedBy(statement.lines.filter((line) => !known.has(line)), account, data);
+  // Goals pay the bank's price, each purchase after the one before.
+  let priced = data;
   const replaced: Transaction[] = [];
   const fresh: Transaction[] = [];
   const lines = statement.lines.map((line): LineReview => {
@@ -251,7 +257,9 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
         due: quick.due,
         planned: quick.planned,
         createdAt: quick.createdAt,
+        ...(quick.goal && { goal: relink(priced, quick, tx), since: quick.since }),
       };
+      if (quick.goal) priced = applyChanges(priced, [put('transaction', merged)]);
       return { status: 'matched', tx: merged, ...(quick.cents !== line.cents && { typed: quick.cents }) };
     }
     if (identity.reversal) {
@@ -440,11 +448,14 @@ function factsWithout({ facts, accountBefore }: ImportBatch, account: Account, o
 }
 
 /** Takes an import back out, even from under newer ones. Everything you typed comes back. */
-export function undoImport({ id }: ImportBatch, data: VaultData): Change[] {
+export const undoImport = (batch: ImportBatch, data: VaultData): Change[] => evened(data, withoutImport(batch, data));
+
+function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
   const batch = data.import.get(id);
   if (!batch) return [];
   const changes: Change[] = [drop('import', id)];
-  for (const tx of data.transaction.values()) if (tx.importId === id) changes.push(drop('transaction', tx.id));
+  const gone = [...data.transaction.values()].filter((tx) => tx.importId === id);
+  changes.push(...gone.map((tx) => drop('transaction', tx.id)), ...unmoved(data, gone.filter((tx) => !batch.replaced.some((one) => one.id === tx.id))));
 
   const others = [...data.import.values()].filter((other) => other.id !== id && other.accountId === batch.accountId);
   // Its card payment goes too, unless you or a newer statement changed it since.

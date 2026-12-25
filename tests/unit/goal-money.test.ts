@@ -103,7 +103,7 @@ describe('buying it', () => {
 
 describe('money moved to where the goal is kept', () => {
   const kept = goal({ saved: 0, accountId: 'tfsa', weekly: 2000, answered: FRIDAY, puts: [{ week: FRIDAY, cents: 2000 }] });
-  const moved = (cents: number, more = {}) => tx(FRIDAY, -cents, { kind: 'transfer', merchant: 'transfer-out', goal: { id: 'pc', cents, with: 'tfsa' }, ...more });
+  const moved = (cents: number, more = {}) => tx(FRIDAY, -cents, { kind: 'transfer', merchant: 'transfer-out', goal: { parts: [{ id: 'pc', cents }], with: 'tfsa' }, ...more });
 
   test('leaves one account, reaches the other, and the goal has it', () => {
     const { accounts, goals, week, money } = see(tfsa(), kept, moved(2000));

@@ -1,4 +1,4 @@
-import type { Account, Goal, Id, Transaction } from '../data/model';
+import type { Account, Goal, GoalLink, Id, Transaction } from '../data/model';
 import { paidByGoal } from './balances';
 import { addDays, diffDays, type ISODate } from './dates';
 import { type Cents, sum } from './money';
@@ -73,17 +73,20 @@ export interface GoalView {
   left: Cents | null;
   /** Its money sits in the accounts you spend from. Otherwise in the one it's kept in. */
   inside: boolean;
+  /** You bought it. It has nothing left to save for. */
+  bought: boolean;
   /** Its date passed before it was full. */
   overdue: boolean;
   /** Already put away for this week. */
   put: Cents;
   answered: boolean;
-  /** What it still gets this week, and what it would without the bills. */
+  /** What it still gets this week. `wants` is what it would get without the bills and without your answer. */
   week: Cents;
   wants: Cents;
   ready: ISODate | null;
   /** You bought it from another account, and its money still has to follow. */
   toMove: Cents;
+  toMoveFrom: Id | undefined;
 }
 
 /** Where every goal stands, the oldest first. What it gets each week depends on the bills, so that comes later. */
@@ -100,8 +103,10 @@ export function goalViews(goals: Iterable<Goal>, accounts: readonly Account[], t
       const bought = own.filter(({ link }) => !link.with).map(({ link, cents, paid }) => ({ link, cents: Math.min(cents, paid) }));
       const saved = goal.saved + sum(moved.filter(({ link }) => !link.back).map(({ cents }) => cents));
       const used = (goal.spent ?? 0) + sum(bought.map(({ cents }) => cents));
-      const left = goal.target === undefined ? null : Math.max(0, goal.target - saved);
-      const waiting = sum(bought.filter(({ link }) => isElsewhere(link.from)).map(({ cents }) => cents));
+      const isBought = !!goal.bought && used > 0;
+      const left = isBought ? 0 : goal.target === undefined ? null : Math.max(0, goal.target - saved);
+      const elsewhere = bought.filter(({ link }) => isElsewhere(link.from));
+      const waiting = sum(elsewhere.map(({ cents }) => cents));
       const back = sum(moved.filter(({ link }) => link.back).map(({ cents }) => cents));
       return {
         goal,
@@ -110,6 +115,7 @@ export function goalViews(goals: Iterable<Goal>, accounts: readonly Account[], t
         used,
         left,
         inside: !isElsewhere(goal.accountId),
+        bought: isBought,
         overdue: !!goal.by && goal.by < today && left !== 0,
         put: sum((goal.puts ?? []).filter(({ week }) => week === weekStart).map(({ cents }) => cents)),
         answered: !!goal.answered && goal.answered >= weekStart,
@@ -117,8 +123,50 @@ export function goalViews(goals: Iterable<Goal>, accounts: readonly Account[], t
         wants: 0,
         ready: null,
         toMove: Math.max(0, waiting - back),
+        toMoveFrom: elsewhere.at(-1)?.link.from,
       };
     });
 }
 
 export const needOf = ({ goal: { id, weekly, by }, left, overdue, put, answered }: GoalView): GoalNeed => ({ id, left, weekly, by: overdue ? undefined : by, put, answered });
+
+/** The same move with another amount. The first goals keep theirs. */
+function spread(parts: GoalLink['parts'], total: Cents): GoalLink['parts'] {
+  let left = Math.abs(total);
+  return parts
+    .map(({ id, cents }, i) => {
+      const part = i === parts.length - 1 ? left : Math.min(Math.abs(cents), left);
+      left -= part;
+      return { id, cents: cents < 0 ? -part : part };
+    })
+    .filter(({ cents }) => cents);
+}
+
+/** What a transaction does for your goals once its amount is `cents`. A goal that paid all of a purchase still does, as far as it can. */
+export function refit(tx: Transaction, cents: Cents, goals: Iterable<Goal>, txs: Iterable<Transaction>): GoalLink | undefined {
+  const link = tx.goal;
+  if (!link || cents === tx.cents) return link;
+  if (link.with) return { ...link, parts: spread(link.parts, cents) };
+  const paid = paidByGoal(tx);
+  const [part] = link.parts;
+  if (!part || paid < -tx.cents) return link;
+  const goal = [...goals].find(({ id }) => id === part.id);
+  const spare = goal ? goalViews([goal], [], [...txs], '', '')[0]!.holds : 0;
+  return { ...link, parts: [{ id: part.id, cents: Math.max(0, Math.min(-cents, paid + spare)) }] };
+}
+
+/** Money that went somewhere or came back, by the bank's words: not a purchase, not a card payment, not cash. */
+const MOVES = ['transfer-out', 'interac-out', 'withdrawal', 'transfer-in', 'interac-in', 'deposit'];
+export const looksMoved = ({ kind, merchant }: Pick<Transaction, 'kind' | 'merchant'>): boolean => MOVES.includes(merchant) || (kind === 'transfer' && merchant !== 'card-payment' && merchant !== 'cash-out');
+
+/** The bank shows the money for your goals leaving before you said you moved it. */
+export function findMove(goals: readonly GoalView[], txs: readonly Transaction[], isOurs: (tx: Transaction) => boolean): { tx: Transaction; goals: Id[] } | null {
+  const waiting = goals.filter(({ inside, week }) => !inside && week > 0);
+  const places = [...new Set(waiting.map(({ goal }) => goal.accountId))].map((place) => waiting.filter(({ goal }) => goal.accountId === place));
+  for (const group of [...places, ...waiting.map((view) => [view])]) {
+    const total = sum(group.map(({ week }) => week));
+    const tx = txs.find((one) => one.source === 'statement' && !one.goal && one.cents === -total && looksMoved(one) && isOurs(one));
+    if (tx) return { tx, goals: group.map(({ goal }) => goal.id) };
+  }
+  return null;
+}

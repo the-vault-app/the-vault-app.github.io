@@ -252,6 +252,8 @@ export interface Goal {
   answered?: ISODate | undefined;
   /** What went in for a week, up to what the goal wanted then. This week and the four before it. */
   puts?: readonly { week: ISODate; cents: Cents }[] | undefined;
+  /** The day you bought it. Nothing more is saved for it while that purchase is there. */
+  bought?: ISODate | undefined;
   /** What it paid for, when that account is gone and its purchases with it. */
   spent?: Cents | undefined;
   createdAt: number;

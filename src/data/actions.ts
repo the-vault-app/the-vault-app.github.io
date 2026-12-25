@@ -1,5 +1,6 @@
 import { isAfterBalance, shrinkGap } from '../core/balances';
 import { addDays, addMonths, diffDays, type ISODate, isMonthEnd, maxDate, minDate, weekStartOf } from '../core/dates';
+import { goalViews, refit } from '../core/goals';
 import { isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
 import { type Bill, openAccounts, payerIn } from '../core/payments';
@@ -17,6 +18,8 @@ import {
   chain,
   type Change,
   drop,
+  type Goal,
+  type GoalLink,
   type Id,
   type IncomeType,
   newId,
@@ -80,8 +83,51 @@ export const editAccount = (data: VaultData, id: Id, patch: Partial<Pick<Account
   return account ? [put('account', { ...account, ...patch })] : [];
 };
 
-export function deleteAccount(data: VaultData, id: Id): Change[] {
-  const changes: Change[] = [drop('account', id)];
+/** What a transaction does for your goals, once it has another amount or is on another account. */
+export function relink(data: VaultData, tx: Transaction, next: Pick<Transaction, 'cents' | 'accountId'>): GoalLink | undefined {
+  const link = refit(tx, next.cents, data.goal.values(), data.transaction.values());
+  if (!link || link.with || next.accountId === tx.accountId) return link;
+  const place = data.account.get(data.goal.get(link.parts[0]?.id ?? '')?.accountId ?? '');
+  return { ...link, from: place && !place.spendable && place.id !== next.accountId ? place.id : undefined };
+}
+
+/** Money you moved for your goals, and didn't after all: that week has to be answered again. */
+export function unmoved(data: VaultData, gone: readonly Transaction[]): Change[] {
+  const goals = new Map<Id, Goal>();
+  for (const { goal: link, since } of gone) {
+    if (!link?.with || link.back) continue;
+    for (const { id, cents } of link.parts) {
+      const goal = goals.get(id) ?? data.goal.get(id);
+      if (!goal || cents <= 0) continue;
+      const puts = goal.puts?.map((one) => (one.week === since ? { ...one, cents: Math.max(0, one.cents - cents) } : one));
+      goals.set(id, { ...goal, puts, answered: goal.answered === since ? undefined : goal.answered });
+    }
+  }
+  return [...goals.values()].map((goal) => put('goal', goal));
+}
+
+/** A goal never owes money: what already came out of it did go in. */
+export const evened = (data: VaultData, changes: readonly Change[]): Change[] =>
+  chain(data, () => changes, (after) =>
+    goalViews(after.goal.values(), [], [...after.transaction.values()], '', '').flatMap(({ goal, saved, used }) => (saved < used ? [put('goal', { ...goal, saved: goal.saved + used - saved })] : [])),
+  );
+
+/** Goals keep what they got and what they paid for, when the transactions that say so go. The ones kept there come back to you, or lose their money. */
+function goalsWithout(data: VaultData, id: Id, fate: 'keep' | 'empty'): Change[] {
+  const views = (txs: Iterable<Transaction>) => goalViews(data.goal.values(), [], [...txs], '', '');
+  const before = views(data.transaction.values());
+  const after = views([...data.transaction.values()].filter((tx) => tx.accountId !== id));
+  return before.flatMap(({ goal, saved, used, holds }, i): Change[] => {
+    const kept = goal.accountId === id;
+    const [more, paid] = [saved - after[i]!.saved, used - after[i]!.used];
+    if (!kept && !more && !paid) return [];
+    const lost = kept && fate === 'empty' ? holds : 0;
+    return [put('goal', { ...goal, saved: goal.saved + more - lost, spent: (goal.spent ?? 0) + paid, accountId: kept ? undefined : goal.accountId })];
+  });
+}
+
+export function deleteAccount(data: VaultData, id: Id, { goals = 'keep' }: { goals?: 'keep' | 'empty' } = {}): Change[] {
+  const changes: Change[] = [drop('account', id), ...goalsWithout(data, id, goals)];
   for (const tx of data.transaction.values()) if (tx.accountId === id) changes.push(drop('transaction', tx.id));
   for (const batch of data.import.values()) if (batch.accountId === id) changes.push(drop('import', batch.id));
   for (const snapshot of data.snapshot.values()) if (snapshot.accountId === id) changes.push(drop('snapshot', snapshot.id));
@@ -260,7 +306,7 @@ export interface QuickEntry {
 }
 
 /** The balance you typed already felt this one: it explains part of the "not tracked" money. */
-function explain(data: VaultData, account: Account, tx: Transaction): Change[] {
+export function explain(data: VaultData, account: Account, tx: Transaction): Change[] {
   if (isAfterBalance(account, tx)) return [];
   const gap = [...data.transaction.values()].find(
     (other) =>
@@ -327,7 +373,9 @@ function patched(tx: Transaction, patch: TransactionPatch, by: Transaction['cate
 
 export function editTransaction(data: VaultData, id: Id, patch: TransactionPatch): Change[] {
   const tx = data.transaction.get(id);
-  return tx ? [put('transaction', patched(tx, patch, 'you'))] : [];
+  if (!tx) return [];
+  const next = patched(tx, patch, 'you');
+  return tx.goal ? evened(data, [put('transaction', { ...next, goal: relink(data, tx, next) })]) : [put('transaction', next)];
 }
 
 /** Remembers the choice for this merchant and fixes the past ones, except those you set one by one. */
@@ -349,7 +397,7 @@ export function alwaysFor(data: VaultData, id: Id, patch: Pick<TransactionPatch,
 /** Bank lines stay: they can be undone with their import. Only what you typed can be deleted. */
 export function deleteTransaction(data: VaultData, id: Id): Change[] {
   const tx = data.transaction.get(id);
-  return tx && tx.source !== 'statement' ? [drop('transaction', id)] : [];
+  return tx && tx.source !== 'statement' ? evened(data, [drop('transaction', id), ...unmoved(data, [tx])]) : [];
 }
 
 export function gotPaid(data: VaultData, { date, cents, inBalance }: { date: ISODate; cents: Cents; inBalance: boolean }, now: number): Change[] {

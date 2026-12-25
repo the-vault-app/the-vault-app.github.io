@@ -299,7 +299,7 @@ export function matchPayments(txs: readonly Transaction[], repeats: readonly Rec
   const matches: PaymentMatch[] = [];
   const used = new Set<Id>();
   const taken = new Set<string>();
-  const payments = txs.filter((tx) => tx.cents < 0 && tx.kind !== 'income').sort(byDate);
+  const payments = txs.filter((tx) => tx.cents < 0 && tx.kind !== 'income' && !tx.goal?.with).sort(byDate);
   const match = (repeat: Recurring, due: ISODate, tx: Transaction) => {
     taken.add(`${repeat.id}|${due}`);
     used.add(tx.id);

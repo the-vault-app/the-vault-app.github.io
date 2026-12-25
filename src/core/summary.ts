@@ -3,7 +3,7 @@ import { type Accrued, balanceOf, type CardState, followCard, followLoan, goalSi
 import { type BudgetStatus, budgetStatus } from './budgets';
 import { addDays, diffDays, type ISODate, maxDate, minDate, weekEndOf, weekStartOf } from './dates';
 import { type DebtPayment, interestFor, minimumOf, payOff, type Payoff, payPart } from './debt';
-import { allWeeks, goalViews, type GoalView, needOf, readyOn } from './goals';
+import { allWeeks, findMove, goalViews, type GoalView, needOf, readyOn } from './goals';
 import { type Cents, sum } from './money';
 import { knownSpans, type Lasts, moneyLasts, type Pace, weeklyPace } from './pace';
 import { type Bill, findPayments, LATE_DAYS, openAccounts, payerIn, paymentBook, waitingIn } from './payments';
@@ -109,6 +109,8 @@ export interface Summary {
   suggestions: RepeatSuggestion[];
   /** The oldest first. */
   goals: GoalView[];
+  /** A bank line that looks like this week's money for goals kept elsewhere. */
+  found: { tx: Transaction; goals: Id[] } | null;
   /** `goals` is what they hold in the accounts you spend from. `tfsa` leaves out the ones kept there. */
   money: { accounts: Cents; newOnCards: Cents; cushion: Cents; goals: Cents; available: Cents; tfsa: Cents; owed: Cents };
   week: WeekPlan;
@@ -454,7 +456,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   const shares = allWeeks(needs, weekStart, week.rooms);
   for (const [i, view] of goals.entries()) {
     view.week = week.goals.get(view.goal.id) ?? 0;
-    view.wants = allWeeks([needs[i]!], weekStart)[0]!.get(view.goal.id) ?? 0;
+    view.wants = allWeeks([{ ...needs[i]!, answered: false }], weekStart)[0]!.get(view.goal.id) ?? 0;
     view.ready = readyOn(needs[i]!, weekStart, shares);
   }
   /** What the goals get in each week from this one on, with what is already put away. */
@@ -531,6 +533,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     debts: debts.filter(({ owed }) => owed > 0).sort((a, b) => (b.account.apr ?? 0) - (a.account.apr ?? 0) || b.owed - a.owed),
     suggestions: findRepeats(txs, [...data.recurring.values()], links),
     goals,
+    found: findMove(goals, txs, (tx) => tx.date >= weekStart && !!accountOf.get(tx.accountId)?.spendable && !links.has(tx.id) && !settings.snoozed[`goal:${tx.id}`]),
     money,
     week,
     until,

@@ -26,13 +26,16 @@ export function balanceOf(account: Account, txs: Iterable<Transaction>): Cents {
 /** The part of a purchase that a goal paid. */
 export const paidByGoal = ({ goal, cents }: Transaction): Cents => (goal && !goal.with && cents < 0 ? Math.max(0, Math.min(sum(goal.parts.map((part) => part.cents)), -cents)) : 0);
 
+/** How far a bank line is from money you moved for a goal. You may say it any day of that week. */
+const daysOff = (move: Transaction, line: Transaction): number => (move.since && line.date >= move.since && line.date <= move.date ? 0 : Math.abs(diffDays(move.date, line.date)));
+
 /** Money you moved for a goal is typed once. This is its other side, unless a statement of that account shows it already. */
 export function goalSides(accounts: readonly Account[], txs: readonly Transaction[]): Transaction[] {
   const taken = new Set<Id>();
   return txs.flatMap((tx) => {
     const other = accounts.find(({ id }) => id === tx.goal?.with);
     if (!other) return [];
-    const real = txs.find((one) => one.accountId === other.id && one.source === 'statement' && one.cents === -tx.cents && !taken.has(one.id) && Math.abs(diffDays(one.date, tx.date)) <= POSTING_DAYS);
+    const real = txs.find((one) => one.accountId === other.id && one.source === 'statement' && one.cents === -tx.cents && !taken.has(one.id) && daysOff(tx, one) <= POSTING_DAYS);
     if (real) taken.add(real.id);
     return real ? [] : [{ ...tx, id: `${tx.id}:kept`, accountId: other.id, cents: -tx.cents, source: 'quick' as const }];
   });
@@ -144,7 +147,7 @@ export function walletState(wallet: Account, txs: Iterable<Transaction>): { bala
 /** Pairs money that left one account with the same amount arriving in another, closest days first. */
 function pairUp(outs: readonly Transaction[], ins: readonly Transaction[], days: number, same = (out: Transaction, into: Transaction) => into.cents === -out.cents): Map<Id, Transaction> {
   const pairs = outs
-    .flatMap((out) => ins.map((into) => ({ out, into, off: Math.abs(diffDays(out.date, into.date)) })))
+    .flatMap((out) => ins.map((into) => ({ out, into, off: out.goal ? daysOff(out, into) : daysOff(into, out) })))
     .filter(({ out, into, off }) => off <= days && into.accountId !== out.accountId && same(out, into))
     .sort((a, b) => a.off - b.off);
   const paired = new Map<Id, Transaction>();
