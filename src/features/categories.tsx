@@ -4,8 +4,9 @@ import { useApp } from '../app/context';
 import { useLang } from '../app/lang';
 import { addCategory, deleteCategory, editCategory } from '../data/actions';
 import type { Category } from '../data/model';
-import { Button, cx, Disc, Row, Tile } from '../ui/bits';
+import { Button, Disc, Row, Tile } from '../ui/bits';
 import { Fields, TextField } from '../ui/fields';
+import { IconPicker } from '../ui/IconPicker';
 import { iconNamed, OWN_ICONS } from '../ui/icons';
 import { Sheet } from '../ui/Sheet';
 
@@ -60,17 +61,7 @@ function CategoryForm({ old, onDone }: { old: Category | null; onDone: () => voi
       <Fields>
         <TextField label={t.category.name} value={name} onChange={setName} maxLength={20} focus />
       </Fields>
-      <p className="note">{t.category.icon}</p>
-      <Tile className="icons" role="radiogroup" aria-label={t.category.icon}>
-        {OWN_ICONS.map((option) => {
-          const Icon = iconNamed(option);
-          return (
-            <button key={option} type="button" role="radio" aria-checked={icon === option} aria-label={t.category.icons[option]} className={cx('disc', icon === option && 'on')} onClick={() => setIcon(option)}>
-              <Icon size={20} strokeWidth={1.9} aria-hidden />
-            </button>
-          );
-        })}
-      </Tile>
+      <IconPicker label={t.category.icon} options={OWN_ICONS} names={t.category.icons} value={icon} onChange={setIcon} />
       <Button type="submit" disabled={!ready}>
         {t.go.save}
       </Button>

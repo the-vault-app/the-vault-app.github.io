@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useApp } from '../app/context';
 import { useLang } from '../app/lang';
-import { accountName, repeatName } from '../app/names';
+import { accountName, goalName, repeatName } from '../app/names';
 import { addMonths, type ISODate } from '../core/dates';
-import type { Cents } from '../core/money';
+import { type Cents, sum } from '../core/money';
 import type { Cadence } from '../core/schedule';
 import { addAccount, addLoan, deleteAccount, editAccount, planCardPayment } from '../data/actions';
 import { type AccountType, type BankId, chain, type Id, type VaultData } from '../data/model';
@@ -96,6 +96,11 @@ function EditAccount({ id }: { id: Id }) {
   const balance = view?.balance ?? account.balance;
   const bill = summary.repeats.find(({ repeat }) => repeat.debtId === id);
   const canSpend = account.type === 'chequing' || account.type === 'savings' || account.type === 'cash';
+  const kept = summary.goals.filter(({ goal, holds }) => goal.accountId === id && holds > 0);
+  const remove = (goals: 'keep' | 'empty') => {
+    void act((current) => deleteAccount(current, id, { goals }), t.account.removed);
+    close();
+  };
   const edit = (patch: Parameters<typeof editAccount>[2]) => void act((current) => editAccount(current, id, patch));
 
   return (
@@ -156,15 +161,21 @@ function EditAccount({ id }: { id: Id }) {
       {removing ? (
         <div className="stack">
           <p className="note alert">{t.account.removeText}</p>
-          <Button
-            kind="danger"
-            onClick={() => {
-              void act((current) => deleteAccount(current, id), t.account.removed);
-              close();
-            }}
-          >
-            {t.account.remove}
-          </Button>
+          {kept.length ? (
+            <>
+              <p className="note">{t.goals.accountKeeps(money(sum(kept.map(({ holds }) => holds))), kept.map(({ goal }) => goalName(goal, t)).join(', '))}</p>
+              <Button kind="danger" onClick={() => remove('keep')}>
+                {t.goals.accountKeep}
+              </Button>
+              <Button kind="danger" onClick={() => remove('empty')}>
+                {t.goals.accountEmpty}
+              </Button>
+            </>
+          ) : (
+            <Button kind="danger" onClick={() => remove('keep')}>
+              {t.account.remove}
+            </Button>
+          )}
           <Button kind="plain" onClick={() => setRemoving(false)}>
             {t.go.cancel}
           </Button>

@@ -120,6 +120,10 @@ export function planWeek({ today, weekStartsOn, available, spent, uncounted = 0,
   const now = highest(base, 0);
   const later = highest(available, 1);
   const allowance = capAt(now.most, capIn(0));
+  const next = later.limit ? capAt(later.most, capIn(1)) : null;
+  // Without the goals there would be something. What was already spent this week isn't money that's left.
+  const free = (money: Cents, skip: number) => capAt(highest(money + held, skip, false).most, cap) > 0;
+  const squeezed = given + already + held > 0 && allowance <= spent && (allowance === 0 ? free(base, 0) : next === 0 && free(available, 1));
 
   let short: DatedMoney | null = null;
   for (const date of [...new Set([today, ...days])].sort()) {
@@ -139,13 +143,13 @@ export function planWeek({ today, weekStartsOn, available, spent, uncounted = 0,
     spent,
     safe: Math.max(0, allowance - spent),
     over: Math.max(0, spent - allowance),
-    next: later.limit ? capAt(later.most, capIn(1)) : null,
+    next,
     limit: now.limit!,
     capped: cap !== null && capIn(0)! < now.most,
     short,
     goals: shares[0]!,
     rooms,
     free: Math.max(0, rooms[0]!),
-    squeezed: allowance === 0 && given + already + held > 0 && capAt(highest(base + held, 0, false).most, cap) > 0,
+    squeezed,
   };
 }

@@ -140,6 +140,32 @@ describe('what a debt view says', () => {
   });
 });
 
+describe('the same money on a debt instead', () => {
+  const see = (...debt: Parameters<typeof world>) => summarize(world(plan, chq(), ...debt), NOV_19).debts[0]!;
+
+  test('each payment takes the weeks that passed since the one before', () => {
+    const debt = see(card(120000), cardBill(10000));
+    expect(debt.payoff!.ends).toBe('2031-11-05');
+    const faster = debt.faster(5000)!;
+    // Two weeks until Dec 5, then 4, 5 and 4 weeks.
+    expect(faster.payments.map(({ date, cents }) => [date, cents])).toEqual([['2030-12-05', 20000], ['2031-01-05', 30000], ['2031-02-05', 35000], ['2031-03-05', 30000], ['2031-04-05', 5000]]);
+    expect(faster.ends).toBe('2031-04-05');
+  });
+
+  test('less interest too, and nothing changes in the plan itself', () => {
+    const debt = see(card(120000, { apr: 20 }), cardBill(10000));
+    const before = debt.payoff!.interest;
+    expect(debt.faster(2000)!.interest).toBeLessThan(before);
+    expect(debt.payoff!.interest).toBe(before);
+    expect(debt.faster(0)).toEqual(debt.payoff);
+  });
+
+  test('says nothing about a debt without a payment, or one that never ends', () => {
+    expect(see(card(120000, { apr: 20 })).faster(2000)).toBeNull();
+    expect(see(loan(900000, { apr: 40 }), loanBill(1000)).faster(2000)).toBeNull();
+  });
+});
+
 describe('only the minimum', () => {
   test('shrinks as the debt does', () => {
     const summary = summarize(world(plan, chq(), card(200000), cardBill(10000, { from: 'statement' })), NOV_19);

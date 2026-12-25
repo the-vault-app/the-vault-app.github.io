@@ -80,7 +80,6 @@ test('a longer plan means less each week, and pay changes how it works', async (
 
   await page.getByRole('radio', { name: t.plan.yes }).click();
   await page.getByLabel(t.plan.pay).fill('700');
-  await page.getByLabel(t.plan.savings).fill('50');
   await button(t.go.save).click();
   await closed();
   await expect(row(t.settings.plan)).toContainText('Pay of $700');

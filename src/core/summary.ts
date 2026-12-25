@@ -67,6 +67,8 @@ export interface DebtView {
   payoff: Payoff | null;
   /** Without a rate there is no telling when it ends. */
   needsRate: boolean;
+  /** The same debt with this much more a week on it. Null when it has no end to begin with. */
+  faster: (weekly: Cents) => Payoff | null;
   /** The bank asks for more than you planned, for this date. */
   raised: { due: ISODate; asked: Cents } | null;
 }
@@ -318,29 +320,36 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     const owed = bearing && (card?.carried ?? bearing);
     const needsRate = account.apr === undefined;
     const whole = card?.owed ?? owed;
-    if (!repeat || !bearing) return { account, owed, whole, repeat, plan: null, next: null, payoff: null, needsRate, raised: null };
+    if (!repeat || !bearing) return { account, owed, whole, repeat, plan: null, next: null, payoff: null, faster: () => null, needsRate, raised: null };
     const missed = late.filter((bill) => bill.repeat === repeat).map(({ cents }) => cents);
     let raised: DebtView['raised'] = null;
-    const payoff = payOff({
-      owed: bearing,
-      accrued,
-      since,
-      apr: account.apr,
-      from: addDays(today, 1),
-      now: missed,
-      dues: (from, to) => duesOf(repeat, maxDate(firstDue(repeat), from), to).map(({ due }) => due).filter((due) => !paidOn(repeat, due) || restOf(account, repeat, due, card?.fresh)),
-      amount: (due, all) => {
-        // The bank's minimum shrinks with the debt. The one it printed goes first.
-        const { from, anchor } = onDay(repeat, due);
-        const planned = from === 'statement' && due > anchor ? minimumOf(all) : amountOf(repeat, due);
-        if (paidOn(repeat, due)) return restOf(account, repeat, due, card?.fresh);
-        const least = Math.min(all, askedFor(account, repeat, due, card?.fresh));
-        if (least > planned) raised = { due, asked: account.minPayment! };
-        return Math.max(planned, least);
-      },
-    });
+    const follow = (weekly: Cents) => {
+      let more = 0;
+      return payOff({
+        owed: bearing,
+        accrued,
+        since,
+        apr: account.apr,
+        from: addDays(today, 1),
+        now: missed,
+        dues: (from, to) => duesOf(repeat, maxDate(firstDue(repeat), from), to).map(({ due }) => due).filter((due) => !paidOn(repeat, due) || restOf(account, repeat, due, card?.fresh)),
+        amount: (due, all) => {
+          // The bank's minimum shrinks with the debt. The one it printed goes first.
+          const { from, anchor } = onDay(repeat, due);
+          const planned = from === 'statement' && due > anchor ? minimumOf(all) : amountOf(repeat, due);
+          if (paidOn(repeat, due)) return restOf(account, repeat, due, card?.fresh);
+          const least = Math.min(all, askedFor(account, repeat, due, card?.fresh));
+          if (least > planned) raised = { due, asked: account.minPayment! };
+          const extra = Math.floor(diffDays(today, due) / 7) * weekly - more;
+          more += extra;
+          return Math.max(planned, least) + extra;
+        },
+      });
+    };
+    const payoff = follow(0);
+    const faster = (weekly: Cents) => (payoff.ends ? follow(weekly) : null);
     const plan = { cents: amountOf(repeat), minimum: account.type === 'card' && repeat.from === 'statement' };
-    return { account, owed, whole, repeat, plan, next: payoff.payments[missed.length] ?? null, payoff, needsRate, raised };
+    return { account, owed, whole, repeat, plan, next: payoff.payments[missed.length] ?? null, payoff, faster, needsRate, raised };
   };
   const debts = accounts.filter(({ type }) => type === 'card' || type === 'loan').map(debtView);
   const debtFor = (repeat: Recurring) => debts.find((debt) => debt.repeat === repeat);

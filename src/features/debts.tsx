@@ -3,11 +3,9 @@ import { useMemo, useState } from 'react';
 import { useApp } from '../app/context';
 import { useLang } from '../app/lang';
 import { accountName } from '../app/names';
-import { buzz } from '../app/prefs';
 import { addDays, diffDays, type ISODate } from '../core/dates';
 import type { Payoff } from '../core/debt';
 import { type Cents, sum } from '../core/money';
-import type { Lasts } from '../core/pace';
 import { payerIn } from '../core/payments';
 import type { Cadence } from '../core/schedule';
 import { type DebtView, summarize, type Summary } from '../core/summary';
@@ -18,20 +16,9 @@ import { Button, CountUp, cx, Disc, Empty, Row, Tile } from '../ui/bits';
 import { DateField, Fields, MoneyField, NumberField, SelectField } from '../ui/fields';
 import { ACCOUNT_ICONS } from '../ui/icons';
 import { Sheet, useClose } from '../ui/Sheet';
-import { lastsText } from './home';
+import { Slider } from '../ui/Slider';
+import { Effect, useMonth, useShort } from './effect';
 import { usePayers } from './repeats';
-
-/** Months in the middle of a sentence: "May 2031", "mai 2031". */
-function useMonth() {
-  const { lang, date } = useLang();
-  return (day: ISODate, style: 'monthYear' | 'shortMonth' = 'monthYear') => (lang === 'fr' ? date(day, style).toLowerCase() : date(day, style));
-}
-
-/** Without cents when there are none. */
-function useShort() {
-  const { money, dollars } = useLang();
-  return (cents: Cents) => (cents % 100 ? money(cents) : dollars(cents));
-}
 
 /** "$90 a month", never cut in two lines. */
 function usePace() {
@@ -149,6 +136,7 @@ function Planner({ account, debt, onClose }: { account: Account; debt: DebtView;
   const range = useMemo(() => paymentRange(data, id, terms, now()), [data, id, terms, now]);
   const cents = pick.by === 'you' ? pick.cents : range && (pick.by === 'least' ? range.least : range.all);
   const minimum = isCard && pick.by === 'least';
+  const stops = useMemo(() => (range ? paymentStops(range.least, range.all, debt.plan?.cents) : []), [range, debt.plan?.cents]);
   const draft: DebtDraft | null = cents && cents > 0 ? { ...terms, cents, minimum } : null;
 
   // The same changes as Save makes, so the preview can't be wrong about them.
@@ -190,7 +178,18 @@ function Planner({ account, debt, onClose }: { account: Account; debt: DebtView;
           value={cents}
           onChange={(typed) => setPick({ by: 'you', cents: typed })}
         />
-        {range && <Slider range={range} cents={cents ?? 0} keep={debt.plan?.cents} isCard={isCard} onPick={setPick} />}
+        {range && (
+          <Slider
+            label={t.planner.slide}
+            stops={stops}
+            value={cents ?? 0}
+            format={short}
+            onPick={(stop, at) => setPick(at === 0 ? (isCard ? { by: 'least' } : { by: 'you', cents: range.least }) : at === stops.length - 1 ? { by: 'all' } : { by: 'you', cents: stop })}
+          >
+            <span>{isCard ? t.planner.least(dollars(range.least)) : dollars(range.least)}</span>
+            <span>{t.planner.all(dollars(range.all))}</span>
+          </Slider>
+        )}
       </Tile>
       {draft && shown && (
         <Tile className="payoff">
@@ -276,39 +275,6 @@ function StopButton({ debtId }: { debtId: Id }) {
   );
 }
 
-function Slider({ range: { least, all }, cents, keep, isCard, onPick }: { range: { least: Cents; all: Cents }; cents: Cents; keep: Cents | undefined; isCard: boolean; onPick: (pick: Pick) => void }) {
-  const { t, dollars } = useLang();
-  const short = useShort();
-  const stops = useMemo(() => paymentStops(least, all, keep), [least, all, keep]);
-  const last = stops.length - 1;
-  const over = stops.findIndex((stop) => stop >= cents);
-  const at = over < 0 ? last : over;
-  if (!last) return null;
-  return (
-    <>
-      <input
-        type="range"
-        className="slider"
-        aria-label={t.planner.slide}
-        aria-valuetext={short(stops[at]!)}
-        min={0}
-        max={last}
-        value={at}
-        style={{ '--at': at / last }}
-        onChange={(event) => {
-          const to = Number(event.target.value);
-          buzz(4);
-          onPick(to === 0 ? (isCard ? { by: 'least' } : { by: 'you', cents: least }) : to === last ? { by: 'all' } : { by: 'you', cents: stops[to]! });
-        }}
-      />
-      <p className="between mute small num">
-        <span>{isCard ? t.planner.least(dollars(least)) : dollars(least)}</span>
-        <span>{t.planner.all(dollars(all))}</span>
-      </p>
-    </>
-  );
-}
-
 function Outcome({ payoff, knowsRate, monthly }: { payoff: Payoff | null; knowsRate: boolean; monthly: Cents }) {
   const { t, dollars } = useLang();
   const month = useMonth();
@@ -364,49 +330,5 @@ function PayoffChart({ owed, today, own, other }: { owed: Cents; today: ISODate;
         )}
       </div>
     </>
-  );
-}
-
-/** What the plan does to your week, and to how long your money lasts. */
-function Effect({ before, after }: { before: Summary; after: Summary }) {
-  const { today } = useApp();
-  const { t, dollars, near } = useLang();
-  const { short, safe, allowance } = after.week;
-  const lasts = (time: Lasts | null) => {
-    const text = time && lastsText(time, today, t);
-    return text && `${text.value} ${text.unit}`;
-  };
-  // A bigger number would look like good news, when it only means the pay no longer covers the bills.
-  const fromSavings = after.payTooLow && !before.payTooLow;
-  const empty = safe <= 0 && allowance <= 0;
-  const text = short ? t.nudge.shortAny(near(short.date, today, 'on')) : empty ? t.planner.nothing : fromSavings ? t.planner.savings : null;
-  const [lastsBefore, lastsAfter] = [lasts(before.lasts), lasts(after.lasts)];
-  return (
-    <Tile className="effect">
-      <Change label={t.planner.week} before={fromSavings ? null : dollars(before.week.safe)} after={dollars(safe)} tone={short || empty ? 'alert' : fromSavings ? 'warn' : undefined} />
-      {lastsAfter && <Change label={t.planner.lasts} before={lastsBefore} after={lastsAfter} />}
-      {text && <p className={cx('small', short || empty ? 'alert' : 'warn')}>{text}</p>}
-    </Tile>
-  );
-}
-
-function Change({ label, before, after, tone }: { label: string; before: string | null; after: string; tone?: 'alert' | 'warn' | undefined }) {
-  const { t } = useLang();
-  const moved = before !== null && before !== after;
-  return (
-    <p className="between">
-      <span className="mute">{label}</span>
-      <span className="num">
-        {moved && <span className="sr">{t.planner.becomes(before, after)}</span>}
-        {moved && (
-          <span className="mute" aria-hidden>
-            {before} →{' '}
-          </span>
-        )}
-        <b className={tone} aria-hidden={moved || undefined}>
-          {after}
-        </b>
-      </span>
-    </p>
   );
 }

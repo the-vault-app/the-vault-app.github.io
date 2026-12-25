@@ -77,6 +77,21 @@ describe('goals in the weekly number', () => {
   });
 });
 
+describe('goals that take everything', () => {
+  const all = [need({ weekly: 40000 })];
+
+  test('what you already spent this week doesn’t hide it', () => {
+    // 50 spread over 4 weeks looks like an amount for the week, but there's nothing more to come.
+    expect(plan({ available: 35000, spent: 5000, goals: all })).toMatchObject({ allowance: 1250, safe: 0, next: 0, squeezed: true });
+  });
+
+  test('it isn’t them when the bills leave nothing anyway, or when you spent your week', () => {
+    expect(plan({ available: 35000, spent: 5000, bills: [{ date: addDays(FRIDAY, 6), cents: 35000 }], goals: all })).toMatchObject({ safe: 0, next: 0, squeezed: false });
+    expect(plan({ available: 28000, spent: 12000, goals: [need({ weekly: 2000 })] })).toMatchObject({ safe: 0, squeezed: false });
+    expect(plan({ available: 28000, spent: 12000, until: addDays(FRIDAY, 6), goals: [need({ weekly: 30000 })] })).toMatchObject({ next: null, squeezed: false });
+  });
+});
+
 // The promises of the plan, with random made-up money.
 describe('whatever the money looks like', () => {
   let seed = 7;

@@ -1,7 +1,6 @@
 import { addDays, type ISODate, maxDate, minDate, weekStartOf } from '../core/dates';
-import type { GoalView } from '../core/goals';
+import { bankFor, coverFor, type GoalView } from '../core/goals';
 import { type Cents, sum } from '../core/money';
-import { payerIn } from '../core/payments';
 import { summarize, type Summary } from '../core/summary';
 import { evened, explain, type Moment, quickAdd, quickCash, type QuickEntry, unmoved } from './actions';
 import { type Account, chain, type Change, drop, type Goal, type GoalLink, type Id, newId, put, type Transaction, type VaultData } from './model';
@@ -45,9 +44,6 @@ function counted(goal: Goal, week: ISODate, cents: Cents): Goal {
   return { ...goal, puts: [...others, { week, cents: Math.max(0, before + cents) }] };
 }
 
-/** The bank account money goes out of, and comes back to. */
-const bankIn = (data: VaultData, { accounts }: Summary): Account | undefined => payerIn(accounts.map(({ account }) => account))(data.settings.get('settings')?.pay ?? {});
-
 /** Money that went to where goals are kept, or came back. The bank's own line takes its place later. */
 function transfer(data: VaultData, bank: Account, cents: Cents, goal: GoalLink, week: ISODate, { today, now }: Moment, { inBalance = false }: MoveOptions): Change[] {
   const tx: Transaction = {
@@ -76,7 +72,7 @@ export function putAway(data: VaultData, moment: Moment, options: MoveOptions = 
   const week = weekOf(summary);
   const asked = summary.goals.filter((view) => view.week > 0);
   const answer = (view: GoalView, saved: Cents) => put('goal', { ...counted(view.goal, week, view.week), saved: view.goal.saved + saved, answered: week });
-  const bank = bankIn(data, summary);
+  const bank = bankFor(summary);
   const places = [...new Set(asked.filter(({ inside }) => !inside).map(({ goal }) => goal.accountId!))];
   return chain(
     data,
@@ -106,7 +102,7 @@ export function moveMoney(data: VaultData, id: Id, wanted: Cents, moment: Moment
   const week = weekOf(summary);
   const goal = counted(view.goal, week, cents > 0 ? Math.min(cents, Math.max(0, view.wants)) : cents);
   if (view.inside) return [put('goal', { ...goal, saved: goal.saved + cents })];
-  const bank = bankIn(data, summary);
+  const bank = bankFor(summary);
   return bank ? [put('goal', goal), ...transfer(data, bank, -cents, { parts: [{ id, cents }], with: goal.accountId }, week, moment, options)] : [];
 }
 
@@ -130,7 +126,7 @@ export function placeGoal(data: VaultData, id: Id, place: Id | undefined, { move
   const view = summary.goals.find(({ goal }) => goal.id === id);
   if (!view || view.goal.accountId === place) return [];
   const { goal, holds, inside } = view;
-  const bank = bankIn(data, summary);
+  const bank = bankFor(summary);
   if (!moved || !holds || !bank) return [put('goal', { ...goal, accountId: place })];
   // From one place to the other, by way of your bank.
   if (!inside && place) return chain(data, (d) => placeGoal(d, id, undefined, { moved, ...options }, moment), (d) => placeGoal(d, id, place, { moved, ...options }, moment));
@@ -173,17 +169,12 @@ export function unlinkGoal(data: VaultData, txId: Id): Change[] {
 export function movedBack(data: VaultData, id: Id, moment: Moment, options: MoveOptions = {}): Change[] {
   const summary = summarize(data, moment.today);
   const view = summary.goals.find(({ goal }) => goal.id === id);
-  const bank = bankIn(data, summary);
+  const bank = bankFor(summary);
   if (!view?.toMove || !bank) return [];
   return transfer(data, bank, view.toMove, { parts: [{ id, cents: view.toMove }], with: view.toMoveFrom, back: true }, weekOf(summary), moment, options);
 }
 
-/** Which goal could cover what is missing for a bill, and with how much. The fullest one that is in your accounts. */
-export function coverFor({ goals, week }: Pick<Summary, 'goals' | 'week'>): { view: GoalView; cents: Cents } | null {
-  const view = goals.filter(({ inside, holds }) => inside && holds > 0).sort((a, b) => b.holds - a.holds)[0];
-  return week.short && view ? { view, cents: Math.min(view.holds, week.short.cents) } : null;
-}
-
+/** A bill can't be covered: takes what is missing out of a goal. */
 export function coverFromGoal(data: VaultData, moment: Moment): Change[] {
   const cover = coverFor(summarize(data, moment.today));
   return cover ? moveMoney(data, cover.view.goal.id, -cover.cents, moment) : [];

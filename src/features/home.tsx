@@ -9,6 +9,7 @@ import type { Lasts } from '../core/pace';
 import type { Words } from '../i18n/en';
 import { Button, CountUp, cx, IconButton, Meter, Tile } from '../ui/bits';
 import { Logo } from '../ui/Logo';
+import { GoalsTile } from './goals';
 import { Nudges } from './nudges';
 
 /** "14 weeks", "9 days" or "2+ years". */
@@ -41,6 +42,7 @@ export function Home() {
             <NextBill />
           </div>
           <Nudges />
+          <GoalsTile />
           <TopBudgets />
         </>
       ) : (
@@ -83,6 +85,7 @@ function Hero() {
         <span className={cx(week.over > 0 && 'alert')}>{week.over > 0 ? t.home.over(dollars(week.over)) : t.home.spent(dollars(week.spent))}</span>
         <span>{week.over > 0 && week.next !== null ? t.home.nextWeek(dollars(week.next)) : t.home.daysLeft(week.daysLeft)}</span>
       </span>
+      {week.squeezed && <span className="small alert">{t.home.squeezed}</span>}
       <span className="sr">{t.home.how}</span>
     </button>
   );

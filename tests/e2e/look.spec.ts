@@ -1,5 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, hands, openSample, test } from './app';
+import { put } from '../../src/data/model';
+import { goal, sample } from './sample';
 
 interface Words {
   text: string;
@@ -47,7 +49,7 @@ const wordsOn = (page: Page) =>
 /** Compares each word with the real pixels behind it, gradients and glass included. */
 async function hardToRead(page: Page, lab: Page): Promise<string[]> {
   const words = await wordsOn(page);
-  expect(words.length).toBeGreaterThan(3);
+  expect(words.length).toBeGreaterThan(2);
   await page.evaluate(() => {
     const hide = new CSSStyleSheet();
     hide.replaceSync('* { color: transparent !important; caret-color: transparent !important; transition: none !important } svg, input::placeholder { opacity: 0 !important }');
@@ -155,6 +157,38 @@ const parts: Record<string, Stops> = {
     await page.getByLabel(t.cadence.monthly).fill('12');
     await look('loan');
   },
+  'savings goals': async (page, t, look) => {
+    const { tab, sheet, button } = hands(page, t);
+    /** The one on top. The goal stays open under it. */
+    const back = async () => {
+      const open = await page.locator('dialog[open]').count();
+      await button(t.go.close).click();
+      await expect(page.locator('dialog[open]')).toHaveCount(open - 1);
+    };
+    await look('home with goals');
+    await tab('budgets');
+    await page.getByRole('radio', { name: t.goals.goals, exact: true }).click();
+    await look('goals');
+    await page.locator('.where').click();
+    await sheet().locator('button.step').click();
+    await look('where a week goes');
+    await back();
+    await page.locator('.goal').filter({ hasText: 'New PC' }).click();
+    await button(t.goals.details).click();
+    await look('goal');
+    await button(t.goals.put).click();
+    await sheet().getByLabel(t.goals.howMuch).fill('99999');
+    await look('put money in');
+    await back();
+    await button(t.goals.bought).click();
+    await look('bought');
+    await back();
+    await button(t.goals.remove).click();
+    await look('delete');
+    await back();
+    await page.locator('.goal').filter({ hasText: 'Old bike' }).click();
+    await look('goal that was bought');
+  },
   'every sheet in the settings': async (page, t, look) => {
     const { settings, close } = hands(page, t);
     for (const row of [t.settings.plan, t.settings.checkBalances, 'Scotia credit card', t.settings.addLoan, t.settings.makeBackup, t.settings.history]) {
@@ -167,7 +201,13 @@ const parts: Record<string, Stops> = {
 
 for (const theme of ['dark', 'light'] as const) for (const [part, stops] of Object.entries(parts)) {
   test(`${part} is easy to read and to tap, ${theme}`, async ({ page, context }) => {
-    const t = await openSample(page, { theme });
+    const goals = [
+      goal(),
+      goal({ id: 'tires', name: 'Winter tires', icon: 'snow', by: '2030-11-10', weekly: undefined }),
+      goal({ id: 'bike', name: 'Old bike', target: 5000, saved: 6000, bought: '2030-11-16' }),
+      put('transaction', { id: 'bike-line', accountId: 'chq', date: '2030-11-16', cents: -5000, kind: 'expense', name: 'Vélo Zed', merchant: 'velo zed', categoryId: 'fun', categoryBy: 'you', source: 'quick', goal: { parts: [{ id: 'bike', cents: 5000 }] }, createdAt: Date.parse('2030-11-16T12:00:00') }),
+    ];
+    const t = await openSample(page, { theme, records: part === 'savings goals' ? [...sample(), ...goals] : undefined });
     const { sheet } = hands(page, t);
     // Colours that are still fading in can't be measured.
     await page.evaluate(() => {

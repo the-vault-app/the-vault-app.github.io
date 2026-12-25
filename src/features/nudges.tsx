@@ -1,27 +1,33 @@
-import { ArrowDownLeft, CalendarClock, CreditCard, FileUp, Hourglass, type LucideIcon, Repeat2, ShieldCheck, TriangleAlert, Wallet } from 'lucide-react';
+import { ArrowDownLeft, CalendarClock, CreditCard, FileUp, Hourglass, type LucideIcon, PiggyBank, Repeat2, ShieldCheck, TriangleAlert, Wallet } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { useApp } from '../app/context';
 import { pickPdfs } from '../app/files';
 import { useLang } from '../app/lang';
-import { accountName, repeatName } from '../app/names';
+import { accountName, goalName, repeatName, txName } from '../app/names';
 import { go } from '../app/router';
 import { addDays, type ISODate } from '../core/dates';
+import { sum } from '../core/money';
 import { type Nudge, nudges } from '../core/nudges';
 import { alwaysFor, gotPaid, snooze, stopRepeat } from '../data/actions';
+import { coverFromGoal, linkMove, movedBack } from '../data/goals';
 import type { IncomeType } from '../data/model';
 import { Button, Chip, Disc, Tile } from '../ui/bits';
+import { goalIcon } from '../ui/icons';
+import { useShort } from './effect';
+import { usePlace } from './goals';
+import { useGoalAnswer } from './split';
 
 /** At most this many at once, so Home stays calm. */
 const SHOWN = 2;
 
 /** Days until it may come back. */
-const LATER: Record<Exclude<Nudge['id'], 'minimum'>, number> = { short: 1, payday: 1, check: 1, 'card-bill': 3, repeats: 3, sort: 3, import: 7, backup: 7, stretch: 7, 'start-pay': 7, 'stop-pay': 7, gone: 14 };
+const LATER: Record<Exclude<Nudge['id'], 'minimum' | 'goals'>, number> = { short: 1, payday: 1, check: 1, found: 14, 'goal-back': 3, 'goal-date': 7, 'card-bill': 3, repeats: 3, sort: 3, import: 7, backup: 7, stretch: 7, 'start-pay': 7, 'stop-pay': 7, gone: 14 };
 
 /** Said once: the bank's minimum is only for that date. */
-const untilOf = (nudge: Nudge, today: ISODate): ISODate => (nudge.id === 'minimum' ? addDays(nudge.due, 1) : addDays(today, LATER[nudge.id]));
+const untilOf = (nudge: Exclude<Nudge, { id: 'goals' }>, today: ISODate): ISODate => (nudge.id === 'minimum' ? addDays(nudge.due, 1) : addDays(today, LATER[nudge.id]));
 
 /** These change the number itself, so they sit right under it. The others wait below. */
-const PRESSING: readonly Nudge['id'][] = ['short', 'payday', 'check'];
+const PRESSING: readonly Nudge['id'][] = ['short', 'payday', 'check', 'goals', 'found', 'goal-back'];
 
 export function Nudges({ pressing = false }: { pressing?: boolean }) {
   const { data, summary } = useApp();
@@ -39,12 +45,20 @@ interface Look {
   buttons: ReactNode;
   /** What "Later" says, or null when there's no putting it off. */
   later?: string | null;
+  /** Instead of coming back in a few days. */
+  onLater?: () => void;
 }
 
 function NudgeTile({ nudge, i }: { nudge: Nudge; i: number }) {
   const { act, today } = useApp();
   const { t } = useLang();
-  const { icon, tone = 'gold', title, text, buttons, later = t.nudge.later } = useLook(nudge);
+  const { icon, tone = 'gold', title, text, buttons, later = t.nudge.later, onLater } = useLook(nudge);
+  const putOff = () => {
+    if (nudge.id === 'goals') return;
+    // A bank line you said no to stays a no, for that line only.
+    const id = nudge.id === 'found' ? `goal:${nudge.tx.id}` : nudge.id;
+    void act((data) => snooze(data, id, untilOf(nudge, today), today));
+  };
   return (
     <Tile i={i} className="nudge">
       <Disc icon={icon} tone={tone} />
@@ -54,7 +68,7 @@ function NudgeTile({ nudge, i }: { nudge: Nudge; i: number }) {
         <div className="chips">
           {buttons}
           {later && (
-            <Button kind="plain" small onClick={() => void act((data) => snooze(data, nudge.id, untilOf(nudge, today), today))}>
+            <Button kind="plain" small onClick={onLater ?? putOff}>
               {later}
             </Button>
           )}
@@ -65,13 +79,25 @@ function NudgeTile({ nudge, i }: { nudge: Nudge; i: number }) {
 }
 
 function useLook(nudge: Nudge): Look {
-  const { data, today, open, act, now } = useApp();
-  const { t, money, dollars, date, near } = useLang();
+  const { data, summary, today, open, act, now } = useApp();
+  const { t, lang, money, dollars, date, near } = useLang();
+  const short = useShort();
+  const place = usePlace();
   const [asking, setAsking] = useState(false);
+  const answer = useGoalAnswer(nudge.id === 'goals' ? nudge : undefined);
   const button = (label: string, onClick: () => void) => (
     <Button small onClick={onClick}>
       {label}
     </Button>
+  );
+  /** Is it in the balance you typed? */
+  const inOrOut = (into: boolean, onPick: (inBalance: boolean) => void) => (
+    <>
+      {button(into ? t.nudge.paydayInYes : t.bills.inBalanceYes, () => onPick(true))}
+      <Button kind="glass" small onClick={() => onPick(false)}>
+        {into ? t.nudge.paydayInNo : t.bills.inBalanceNo}
+      </Button>
+    </>
   );
   const on = (day: string) => near(day, today, 'on');
   const after = (day: string) => near(day, today, 'after');
@@ -83,23 +109,28 @@ function useLook(nudge: Nudge): Look {
         tone: 'red',
         title: nudge.bill ? t.nudge.shortBill(repeatName(nudge.bill.repeat, data, t), on(nudge.date)) : t.nudge.shortAny(on(nudge.date)),
         text: t.nudge.shortText(dollars(nudge.cents + 99)),
-        buttons: button(t.nudge.shortButton, () => open({ sheet: 'balances' })),
+        buttons: nudge.cover ? (
+          <>
+            {button(t.nudge.cover(short(nudge.cover.cents), goalName(nudge.cover.view.goal, t)), () => {
+              const { view, cents } = nudge.cover!;
+              void act((d) => coverFromGoal(d, now()), t.nudge.covered(short(cents), goalName(view.goal, t)));
+            })}
+            <Button kind="glass" small onClick={() => open({ sheet: 'balances' })}>
+              {t.nudge.shortButton}
+            </Button>
+          </>
+        ) : (
+          button(t.nudge.shortButton, () => open({ sheet: 'balances' }))
+        ),
         later: null,
       };
     case 'payday': {
-      const paid = (inBalance: boolean) => void act((d) => gotPaid(d, { date: nudge.date, cents: nudge.cents, inBalance }, Date.now()), t.tx.saved);
+      const paid = (inBalance: boolean) => void act((d) => gotPaid(d, { date: nudge.date, cents: nudge.cents, inBalance }, Date.now()), t.tx.saved).then((saved) => saved && open({ sheet: 'split' }));
       return asking
         ? {
             icon: CalendarClock,
             title: t.nudge.paydayIn,
-            buttons: (
-              <>
-                {button(t.nudge.paydayInYes, () => paid(true))}
-                <Button kind="glass" small onClick={() => paid(false)}>
-                  {t.nudge.paydayInNo}
-                </Button>
-              </>
-            ),
+            buttons: inOrOut(true, paid),
             later: null,
           }
         : {
@@ -117,6 +148,48 @@ function useLook(nudge: Nudge): Look {
         text: nudge.why === 'week' ? t.nudge.checkText : t.nudge.checkOldText,
         buttons: button(t.nudge.checkButton, () => open({ sheet: 'balances' })),
       };
+    case 'goals': {
+      const { goals, cents } = nudge;
+      const away = [...new Set(goals.filter(({ inside }) => !inside).map(({ goal }) => goal.accountId!))];
+      const moves = away.map((id) => t.nudge.goalPlace(short(sum(goals.filter(({ goal }) => goal.accountId === id).map(({ week }) => week))), place(id)));
+      const [only] = goals;
+      const look = { icon: goals.length === 1 ? goalIcon(only!.goal) : PiggyBank };
+      if (answer.asking) return { ...look, title: t.bills.inBalance, buttons: inOrOut(false, (inBalance) => void answer.yes(inBalance)), later: null };
+      return {
+        ...look,
+        title: goals.length === 1 ? t.nudge.goal(short(cents), goalName(only!.goal, t)) : t.nudge.goals(short(cents)),
+        text: away.length ? t.nudge.goalMove(new Intl.ListFormat(`${lang}-CA`).format(moves)) : summary.week.safe > 0 ? t.nudge.goalText(dollars(summary.week.safe)) : undefined,
+        buttons: button(away.length ? t.nudge.goalMoved : t.nudge.goalYes, () => void answer.put()),
+        later: t.nudge.goalNo,
+        onLater: () => void answer.skip(),
+      };
+    }
+    case 'found': {
+      const { tx, goals } = nudge;
+      const cents = short(-tx.cents);
+      return {
+        icon: goalIcon(goals[0]?.goal ?? {}),
+        title: goals.length === 1 ? t.nudge.found(cents, goalName(goals[0]!.goal, t)) : t.nudge.foundAll(cents),
+        text: t.nudge.foundText(txName(tx, data, t), near(tx.date, today)),
+        buttons: button(t.nudge.foundYes, () => void act((d) => linkMove(d, tx.id, goals.map(({ goal }) => goal.id), now()), t.goals.didPut(cents))),
+        later: t.nudge.foundNo,
+      };
+    }
+    case 'goal-back': {
+      const { view, unsure } = nudge;
+      const back = (inBalance: boolean) => void act((d) => movedBack(d, view.goal.id, now(), { inBalance }), t.tx.saved);
+      if (asking) return { icon: goalIcon(view.goal), title: t.nudge.paydayIn, buttons: inOrOut(true, back), later: null };
+      return {
+        icon: goalIcon(view.goal),
+        title: t.nudge.goalBack(money(view.toMove), place(view.toMoveFrom)),
+        text: t.nudge.goalBackText(goalName(view.goal, t)),
+        buttons: button(t.nudge.goalBackYes, () => (unsure ? setAsking(true) : back(false))),
+      };
+    }
+    case 'goal-date': {
+      const { goal, left } = nudge.view;
+      return { icon: goalIcon(goal), tone: 'amber', title: t.nudge.goalDate(goalName(goal, t)), text: t.nudge.goalDateText(money(left ?? 0)), buttons: button(t.nudge.goalDateButton, () => open({ sheet: 'goal', id: goal.id })) };
+    }
     case 'card-bill':
       return {
         icon: CreditCard,

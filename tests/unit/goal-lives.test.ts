@@ -1,0 +1,300 @@
+import { describe, expect, test } from 'vitest';
+import { addDays, type ISODate, weekStartOf } from '../../src/core/dates';
+import { bankFor, mayHaveFelt } from '../../src/core/goals';
+import { sum } from '../../src/core/money';
+import { type Summary, summarize } from '../../src/core/summary';
+import { quickAdd, setBalances } from '../../src/data/actions';
+import { buyWithGoal, linkMove, moveMoney, movedBack, placeGoal, putAway, removeGoal, saveGoal, skipWeek, unlinkGoal } from '../../src/data/goals';
+import { type Change, put, type VaultData } from '../../src/data/model';
+import { reviewStatement, saveReview, undoImport } from '../../src/sources/ingest';
+import type { ParsedStatement } from '../../src/sources/types';
+import { account, and, FRIDAY, repeat, settings, world } from '../fixtures/world';
+
+/**
+ * Someone who saves for three things, moves money to a TFSA, buys and changes their mind, next to a bank that keeps its own books.
+ * Every day the app must have exactly the money the bank has, for everything it was told, and every goal exactly what went in minus what it paid.
+ */
+
+const random = (seed: number) => () => {
+  seed = (seed * 1664525 + 1013904223) % 4294967296;
+  return seed / 4294967296;
+};
+
+interface Line { place: string; date: ISODate; cents: number; type: string; text: string; at: number; told: boolean }
+
+function live(seed: number, days = 120): string[] {
+  const next = random(seed * 7919);
+  const pick = <T,>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
+  const cents = (from: number, to: number) => from + Math.floor(next() * (to - from));
+  const wrong: string[] = [];
+  const steps: string[] = [];
+  const say = (what: string) => wrong.push(`life ${seed}: ${what}\n    after ${steps.slice(-6).join(' / ')}`);
+  let clock = 1e12;
+  const tick = () => ++clock;
+
+  const opening: Record<string, number> = { chq: cents(100000, 700000), bmo: cents(20000, 200000), card: -cents(5000, 90000), tfsa: 250000 };
+  const withPay = seed % 3 === 0;
+  let data: VaultData = world(
+    settings({ target: addDays(FRIDAY, 7 * cents(5, 30) - 1), ...(withPay && { mode: 'pay', pay: { cents: cents(20000, 90000), cadence: pick(['weekly', 'biweekly'] as const), anchor: addDays(FRIDAY, 7) } }) }),
+    account({ balance: opening.chq!, last4: '1111' }),
+    account({ id: 'bmo', bank: 'bmo', balance: opening.bmo!, order: 1, last4: '3333' }),
+    account({ id: 'card', type: 'card', balance: opening.card!, carried: -opening.card!, order: 2, apr: 20, last4: '2222' }),
+    account({ id: 'tfsa', type: 'tfsa', bank: 'wealthsimple', balance: opening.tfsa!, order: 3 }),
+    repeat({ cents: cents(4000, 30000), anchor: addDays(FRIDAY, cents(1, 13)), setOn: FRIDAY }),
+    repeat({ id: 'gym', name: 'Gym', merchant: 'gym zed', accountId: 'bmo', cadence: 'monthly', anchor: addDays(FRIDAY, cents(1, 25)), cents: cents(1500, 6000), setOn: FRIDAY }),
+    put('goal', { id: 'pc', name: 'PC', target: cents(50000, 150000), weekly: cents(5, 60) * 100, saved: 0, createdAt: 1 }),
+    put('goal', { id: 'trip', name: 'Trip', target: cents(30000, 90000), by: addDays(FRIDAY, cents(30, 200)), saved: cents(0, 20000), accountId: 'tfsa', createdAt: 2 }),
+    put('goal', { id: 'grow', name: '', weekly: cents(2, 30) * 100, saved: 0, ...(next() < 0.5 && { accountId: 'tfsa' }), createdAt: 3 }),
+  );
+
+  // The bank's own books, and what the app was told of them.
+  const lines: Line[] = [];
+  const typedAt: Record<string, number> = {};
+  const readTo: Record<string, ISODate> = { chq: FRIDAY, bmo: FRIDAY, card: FRIDAY };
+  const holds: Record<string, number> = Object.fromEntries([...data.goal.values()].map(({ id, saved }) => [id, saved]));
+  /** Bought from the bank, while the money for it is still in the TFSA. */
+  const behind: Record<string, number> = {};
+  let toTfsa = 0;
+  let moved: { date: ISODate; at: number; cents: number; bank: string; line: Line; ids: string[]; week: ISODate } | null = null;
+  const book = (place: string, date: ISODate, amount: number, told: boolean, text = 'Boutique Nord Magog QC', type = ''): Line => {
+    const line = { place, date, cents: amount, type, text, at: tick(), told };
+    lines.push(line);
+    return line;
+  };
+  const isKnown = (line: Line) => line.told || line.date <= readTo[line.place]! || line.at < (typedAt[line.place] ?? 0);
+  const should = (place: string) => opening[place]! + sum(lines.filter((line) => line.place === place && isKnown(line)).map((line) => line.cents));
+
+  const shown = (s: Summary) => JSON.stringify([s.accounts.map(({ balance }) => balance), s.goals.map((view) => [view.holds, view.toMove, view.bought]), s.money.available]);
+  const check = (today: ISODate, what: string) => {
+    const s = summarize(data, today);
+    for (const place of ['chq', 'bmo', 'card']) {
+      const has = s.accounts.find(({ account: { id } }) => id === place)!.balance;
+      if (has !== should(place)) say(`${today} ${what}: ${place} shows ${has}, the bank has ${should(place)}`);
+    }
+    const tfsa = s.accounts.find(({ account: { id } }) => id === 'tfsa')!.balance;
+    if (tfsa !== opening.tfsa! + toTfsa) say(`${today} ${what}: the TFSA shows ${tfsa} instead of ${opening.tfsa! + toTfsa}`);
+    for (const { goal: { id }, holds: has, toMove } of s.goals) {
+      if (has !== holds[id]) say(`${today} ${what}: ${id} holds ${has} instead of ${holds[id]}`);
+      if (toMove !== (behind[id] ?? 0)) say(`${today} ${what}: ${id} has ${toMove} to bring back instead of ${behind[id] ?? 0}`);
+    }
+    return s;
+  };
+  const untracked = () => sum([...data.transaction.values()].filter(({ source }) => source === 'adjustment').map((tx) => tx.cents));
+  const statement = (place: string, to: ISODate): ParsedStatement => {
+    const at = (day: ISODate) => opening[place]! + sum(lines.filter((line) => line.place === place && line.date <= day).map((line) => line.cents));
+    const from = addDays(readTo[place]!, 1);
+    const mine = lines.filter((line) => line.place === place && line.date >= from && line.date <= to).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.at - b.at));
+    return {
+      bank: place === 'bmo' ? 'bmo' : 'scotia', type: place === 'card' ? 'card' : 'chequing', last4: { chq: '1111', bmo: '3333', card: '2222' }[place]!, from, to, opening: at(readTo[place]!), closing: at(to), offBy: 0,
+      lines: mine.map(({ date, cents: amount, type, text }) => ({ date, cents: amount, type, text, ...(place === 'card' && { posted: date }) })),
+    } as ParsedStatement;
+  };
+
+  for (let i = 1; i < days && !wrong.length; i++) {
+    const today = addDays(FRIDAY, i);
+    const week = weekStartOf(today, 5);
+    for (const bill of summarize(data, today).billsBetween(today, today)) book(bill.repeat.accountId!, today, -bill.cents, true, `${bill.repeat.id === 'gym' ? 'Gym Zed' : 'Pret Zed'} Magog QC`);
+    const moment = { today, now: tick() };
+    const before = check(today, 'in the morning');
+    if (wrong.length) break;
+    const available = before.money.available;
+    const apply = (changes: Change[], what: string) => {
+      steps.push(`${today} ${what}`);
+      data = and(data, ...changes);
+      return check(today, what);
+    };
+    const bank = bankFor(before)!.id;
+    const view = pick(before.goals);
+    const { goal } = view;
+    if (moved && (moved.week !== week || (!before.found && sum(before.goals.filter(({ goal: { id }, week: gets }) => moved!.ids.includes(id) && gets > 0).map(({ week: gets }) => gets)) !== moved.cents))) moved = null;
+    // Now and then the statement comes before you say you moved it, or you type your balance first.
+    const isWaiting = moved !== null && moved.date < today && next() < 0.5;
+    const isFelt = moved !== null && (typedAt[moved.bank] ?? 0) > moved.at;
+    const roll = isWaiting && !isFelt ? pick([0.85, 0.9]) : (before.found || isFelt) && next() < 0.5 ? 0.5 : next();
+
+    if (roll < 0.14) {
+      const amount = cents(1000, 3000);
+      const place = pick(['chq', 'bmo', 'card']);
+      book(place, today, -amount, true);
+      const after = apply(quickAdd(data, { cents: amount, accountId: place, date: today, categoryId: 'fun' }, moment.now), `buy ${amount} on ${place}`);
+      if (after.money.available !== available - amount) say(`a purchase of ${amount} took ${available - after.money.available}`);
+    } else if (roll < 0.2) {
+      // Never typed in: only the bank knows.
+      steps.push(`${today} untold`);
+      book(pick(['chq', 'bmo', 'card']), today, -cents(5000, 9000), false);
+    } else if (roll < 0.28) {
+      const plan = pick([{ weekly: cents(1, 80) * 100 }, { by: addDays(today, cents(-3, 200)) }, { target: cents(20000, 200000) }, { weekly: undefined, by: undefined }]);
+      const after = apply(saveGoal(data, { name: goal.name, target: goal.target, weekly: goal.weekly, by: goal.by, ...plan }, moment, goal.id), `plan ${goal.id} ${JSON.stringify(plan)}`);
+      if (after.money.available !== available) say('a new plan moved money');
+    } else if (roll < 0.36) {
+      const isIn = next() < 0.6;
+      const amount = cents(500, 15000);
+      const most = isIn ? before.week.free : view.holds;
+      const real = Math.min(amount, most);
+      const after = (() => {
+        const changes = moveMoney(data, goal.id, isIn ? amount : -amount, moment);
+        holds[goal.id]! += isIn ? real : -real;
+        if (!view.inside && real) {
+          book(bank, today, isIn ? -real : real, true, 'WEALTHSIMPLE', 'Virement');
+          toTfsa += isIn ? real : -real;
+        }
+        return apply(changes, `${isIn ? 'in' : 'out of'} ${goal.id} ${real}`);
+      })();
+      if (after.money.available !== available + (isIn ? -real : real)) say(`moving ${real} changed what is left by ${after.money.available - available}`);
+      if (isIn && after.week.short && !before.week.short) say('putting money away left a bill short');
+    } else if (roll < 0.44) {
+      // The money really goes to the TFSA, on a day of its own. Saying so comes later, or never.
+      const there = before.goals.filter(({ inside, week: gets }) => !inside && gets > 0);
+      if (!moved && there.length) {
+        const total = sum(there.map(({ week: gets }) => gets));
+        steps.push(`${today} really moved ${total}`);
+        const line = book(bank, today, -total, false, 'WEALTHSIMPLE', 'Virement');
+        moved = { date: today, at: line.at, cents: total, bank, line, ids: there.map(({ goal: { id } }) => id), week };
+      }
+    } else if (roll < 0.62) {
+      const asked = before.goals.filter(({ week: gets }) => gets > 0);
+      const there = asked.filter(({ inside }) => !inside);
+      if (before.found) {
+        // The bank's line came first.
+        if (moved && before.found.tx.date === moved.date && before.found.tx.cents === -moved.cents) {
+          const ids = before.found.goals;
+          for (const one of asked.filter(({ goal: { id } }) => ids.includes(id))) holds[one.goal.id]! += one.week;
+          toTfsa += moved.cents;
+          moved = null;
+          const after = apply(linkMove(data, before.found.tx.id, ids, moment), 'yes, that line was for them');
+          if (after.money.available !== available) say('saying what a line was for moved money');
+        }
+      } else if (asked.length && (!there.length || (moved && moved.bank === bank && !isKnownByStatement(moved.line)))) {
+        const inBalance = there.length > 0 && mayHaveFelt(before) && (typedAt[bank] ?? 0) > moved!.at;
+        const lost = untracked();
+        for (const one of asked) holds[one.goal.id]! += one.week;
+        if (there.length) {
+          toTfsa += moved!.cents;
+          moved!.line.told = true;
+        }
+        const after = apply(putAway(data, moment, { inBalance }), `put away ${asked.map(({ goal: { id }, week: gets }) => `${id} ${gets}`).join()}${inBalance ? ', in the balance' : ''}`);
+        if (there.length) moved = null;
+        // What was missing from the balance you typed has a name now.
+        const unnamed = untracked();
+        if (inBalance && unnamed - lost !== sum(there.map(({ week: gets }) => gets))) say(`what moved is still "not tracked" too: ${lost} became ${unnamed}`);
+        if (!inBalance && after.week.safe !== before.week.safe) say(`putting it away changed the week from ${before.week.safe} to ${after.week.safe}`);
+        if (after.goals.some(({ week: gets }) => gets > 0)) say('it still asks after a yes');
+      }
+    } else if (roll < 0.65) {
+      if (before.goals.some(({ week: gets }) => gets > 0)) {
+        const after = apply(skipWeek(data, moment), 'not this week');
+        if (after.week.safe < before.week.safe) say(`skipping lowered the week from ${before.week.safe} to ${after.week.safe}`);
+        moved = null;
+      }
+    } else if (roll < 0.7) {
+      if (view.holds > 0 && !view.bought) {
+        const price = cents(20000, 60000);
+        const place = pick(['chq', 'bmo', 'card']);
+        const paid = Math.min(view.holds, price);
+        const typed = next() < 0.6;
+        holds[goal.id]! -= paid;
+        book(place, today, -price, true, 'Ordi Zed Magog QC');
+        const isFar = !view.inside;
+        if (isFar) behind[goal.id] = (behind[goal.id] ?? 0) + paid;
+        let after: Summary;
+        if (typed) after = apply(buyWithGoal(data, goal.id, { cents: price, accountId: place, date: today, categoryId: 'shopping' }, moment), `bought ${goal.id} for ${price} on ${place}`);
+        else {
+          data = and(data, ...quickAdd(data, { cents: price, accountId: place, date: today, categoryId: 'shopping' }, moment.now));
+          const tx = [...data.transaction.values()].find((one) => one.cents === -price && !one.goal)!;
+          after = apply(buyWithGoal(data, goal.id, { txId: tx.id }, moment), `bought ${goal.id} for ${price} on ${place}, linked`);
+        }
+        if (after.money.available !== available - price + (isFar ? 0 : paid)) say(`buying for ${price} with ${paid} from the goal took ${available - after.money.available}`);
+      }
+    } else if (roll < 0.74) {
+      const back = before.goals.find(({ toMove }) => toMove > 0);
+      if (back) {
+        book(bank, today, back.toMove, true, 'WEALTHSIMPLE', 'Virement');
+        toTfsa -= back.toMove;
+        behind[back.goal.id] = 0;
+        const after = apply(movedBack(data, back.goal.id, moment), `brought back ${back.toMove}`);
+        if (after.money.available !== available + back.toMove) say(`bringing back ${back.toMove} gave ${after.money.available - available}`);
+      }
+    } else if (roll < 0.77) {
+      const tx = before.txs.find((one) => one.goal && !one.goal.with);
+      const [part] = tx?.goal?.parts ?? [];
+      const owner = before.goals.find(({ goal: { id } }) => id === part?.id);
+      if (tx && part && owner && !owner.toMove && !tx.goal!.from) {
+        holds[part.id]! += part.cents;
+        apply(unlinkGoal(data, tx.id), `the purchase wasn't for ${part.id}`);
+      }
+    } else if (roll < 0.79) {
+      if (!view.toMove && !(moved && moved.ids.includes(goal.id))) {
+        const place = view.inside ? 'tfsa' : undefined;
+        if (view.holds) {
+          book(bank, today, view.inside ? -view.holds : view.holds, true, 'WEALTHSIMPLE', 'Virement');
+          toTfsa += view.inside ? view.holds : -view.holds;
+        }
+        const after = apply(placeGoal(data, goal.id, place, { moved: true }, moment), `keep ${goal.id} in ${place ?? 'the bank'}`);
+        if (after.money.available !== available) say('moving a goal changed what is left');
+      }
+    } else if (roll < 0.87) {
+      const places = ['chq', 'bmo', 'card'].filter((place) => (isWaiting && place === moved!.bank) || next() < 0.6);
+      if (places.length) {
+        const real = (place: string) => opening[place]! + sum(lines.filter((line) => line.place === place).map((line) => line.cents));
+        const entries = places.map((place) => ({ accountId: place, cents: real(place) }));
+        const now = tick();
+        for (const place of places) typedAt[place] = now;
+        apply(setBalances(data, entries, { today, now }), `typed the balances of ${places.join()}`);
+      }
+    } else {
+      const place = isWaiting ? moved!.bank : pick(['chq', 'bmo', 'card']);
+      const to = addDays(today, isWaiting ? -1 : -cents(1, 5));
+      if (to > readTo[place]!) {
+        const review = reviewStatement(statement(place, to), data, { hash: `${place}${to}`, at: tick() });
+        const added = and(data, ...saveReview(review));
+        data = and(added, ...undoImport(review.batch, added));
+        if (shown(summarize(data, today)) !== shown(before)) say(`a statement of ${place} left something behind: ${shown(before)} became ${shown(summarize(data, today))}`);
+        data = added;
+        readTo[place] = to;
+        steps.push(`${today} statement of ${place} to ${to}`);
+        check(today, `with the statement of ${place}`);
+      }
+    }
+
+    const s = summarize(data, today);
+    const { split } = s;
+    if (split.bills + split.goals + split.you + split.stays !== split.total && !split.short) say(`${today}: ${JSON.stringify(split)} doesn't add up`);
+    if ([split.bills, split.goals, split.you, split.stays].some((part) => part < 0)) say(`${today}: a part below zero in ${JSON.stringify(split)}`);
+    // Goals wait for the bills: without any plan to save, no bill is better off.
+    const none = summarize(and(data, ...[...data.goal.values()].map((one) => put('goal', { ...one, weekly: undefined, by: undefined }))), today);
+    if (JSON.stringify(none.week.short) !== JSON.stringify(s.week.short)) say(`${today}: the plans for the goals leave a bill short`);
+    if (s.payTooLow !== none.payTooLow) say(`${today}: the goals changed whether the pay is enough`);
+  }
+
+  // At the end: every last line of the bank, in any order. Then the goals give their money back.
+  const end = addDays(FRIDAY, days);
+  for (const { place } of ['chq', 'bmo', 'card'].map((place) => ({ place, at: next() })).sort((a, b) => a.at - b.at)) {
+    if (wrong.length || readTo[place]! >= addDays(end, -1)) continue;
+    const to = addDays(end, -1);
+    data = and(data, ...saveReview(reviewStatement(statement(place, to), data, { hash: `${place}end`, at: tick() })));
+    readTo[place] = to;
+    check(to, `at the end, with ${place}`);
+  }
+  for (const id of wrong.length ? [] : Object.keys(holds)) {
+    const day = addDays(end, -1);
+    const before = summarize(data, day);
+    const { inside } = before.goals.find(({ goal }) => goal.id === id)!;
+    data = and(data, ...removeGoal(data, id));
+    const gave = summarize(data, day).money.available - before.money.available;
+    if (gave !== (inside ? holds[id] : 0)) say(`deleting ${id} gave back ${gave} instead of ${inside ? holds[id] : 0}`);
+  }
+  return wrong;
+
+  function isKnownByStatement(line: Line) {
+    return line.date <= readTo[line.place]!;
+  }
+}
+
+const [FIRST, LAST] = (process.env.GOAL_LIVES ?? '1-5').split('-').map(Number) as [number, number];
+describe('saving for something, next to a bank with its own books', () => {
+  test('not a cent is lost or counted twice', { timeout: 200_000 }, () => {
+    const wrong: string[] = [];
+    for (let seed = FIRST; seed <= LAST; seed++) wrong.push(...live(seed));
+    expect(wrong.slice(0, Number(process.env.SHOW ?? 6)), `${wrong.length} wrong`).toEqual([]);
+  });
+});

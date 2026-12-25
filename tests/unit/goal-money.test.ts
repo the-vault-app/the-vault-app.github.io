@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { addDays } from '../../src/core/dates';
+import { purchasesFor } from '../../src/core/goals';
 import { summarize } from '../../src/core/summary';
 import { type Change, type Goal, put } from '../../src/data/model';
 import { account, batch, FRIDAY, repeat, settings, tx, world } from '../fixtures/world';
@@ -170,5 +171,26 @@ describe('where a week goes', () => {
   test('a pay smaller than the bills goes to the bills', () => {
     const { split } = summarize(world(settings({ mode: 'pay', pay: { cents: 10000, cadence: 'weekly', anchor: FRIDAY, accountId: 'chq' } }), account({ balance: 500000 }), repeat({ cents: 40000 }), goal({ weekly: 2000 })), '2030-11-04');
     expect(split).toMatchObject({ bills: 10000, goals: 0, you: 0, stays: 0, total: 10000, short: true });
+  });
+});
+
+describe('which purchase could be the goal', () => {
+  const pc = (more: Partial<Goal> = {}) => put('goal', { id: 'pc', name: 'New PC', saved: 90000, target: 100000, createdAt: 1, ...more });
+  const found = (...changes: Change[]) => {
+    const summary = summarize(world(settings(), account({ balance: 500000 }), account({ id: 'card', type: 'card', balance: 0, spendable: false }), account({ id: 'tfsa', type: 'tfsa', balance: 500000 }), ...changes), '2030-11-20');
+    return purchasesFor(summary, summary.goals[0]!).map(({ id }) => id);
+  };
+
+  test('the closest in price first, three at most, only big enough and recent ones', () => {
+    expect(found(pc(), tx('2030-11-10', -40000, { id: 'half' }), tx('2030-11-12', -98000, { id: 'near' }), tx('2030-11-13', -105000, { id: 'above', accountId: 'card' }), tx('2030-11-14', -130000, { id: 'more' }), tx('2030-11-15', -2000, { id: 'lunch' }), tx('2030-08-01', -100000, { id: 'old' }))).toEqual(['near', 'above', 'more']);
+  });
+
+  test('never a bill, money that only moved, one another goal paid, or one from an account that does not count', () => {
+    const bill = repeat({ id: 'rent', cents: 100000, cadence: 'monthly', anchor: '2030-11-05' });
+    expect(found(pc(), bill, tx('2030-11-05', -100000, { merchant: 'pret zed' }), tx('2030-11-10', -100000, { kind: 'transfer' }), tx('2030-11-11', -100000, { goal: { parts: [{ id: 'other', cents: 100000 }] } }), tx('2030-11-12', -100000, { accountId: 'tfsa' }), tx('2030-11-13', 100000))).toEqual([]);
+  });
+
+  test('without a price it goes by what the goal holds', () => {
+    expect(found(pc({ target: undefined, saved: 5000 }), tx('2030-11-10', -6000, { id: 'boots' }), tx('2030-11-11', -500))).toEqual(['boots']);
   });
 });

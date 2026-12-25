@@ -56,11 +56,15 @@ test('payday: did the money come in?', async ({ page }) => {
       : change,
   );
   const t = await openSample(page, { today: addDays(TODAY, 3), records });
-  const { closed, settings, row } = hands(page, t);
+  const { sheet, close, settings, row } = hands(page, t);
   const ask = page.locator(nudge).filter({ hasText: t.nudge.payday });
   await expect(ask).toContainText('$640.00 was due today.');
   await ask.getByRole('button', { name: t.nudge.paydayYes, exact: true }).click();
-  await closed();
+  // Then where it goes, without anything to put away: there are no goals.
+  await expect(sheet()).toContainText(t.split.pay);
+  await expect(sheet()).toContainText('$640.00');
+  await expect(sheet().getByRole('button', { name: /Put/ })).toHaveCount(0);
+  await close();
   await expect(ask).toHaveCount(0);
   await settings();
   // 3613.38 plus the pay, minus the loan payment of 118.75 that went out today.

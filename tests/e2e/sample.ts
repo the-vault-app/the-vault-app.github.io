@@ -1,7 +1,7 @@
 import { addDays, diffDays, type ISODate } from '../../src/core/dates';
 import { freshSettings } from '../../src/core/settings';
 import { sealBackup } from '../../src/crypto/backup';
-import { type Change, put, type Transaction } from '../../src/data/model';
+import { type Change, type Goal, put, type Transaction } from '../../src/data/model';
 
 export const PASSWORD = 'made-up-password';
 
@@ -70,6 +70,9 @@ export function sample(): Change[] {
     batch('c2', 'card', '2030-11-01', '2030-11-18'),
   ];
 }
+
+/** Something to save for, a bit more than a quarter of the way. */
+export const goal = (more: Partial<Goal> = {}): Change => put('goal', { id: 'pc', name: 'New PC', icon: 'pc', target: 120000, weekly: 2000, saved: 34000, createdAt: at(START), ...more });
 
 /** The same thing as the app's own backup file. */
 export const backupFile = async (records: Change[] = sample(), password = PASSWORD) => ({

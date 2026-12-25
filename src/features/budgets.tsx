@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { useApp } from '../app/context';
 import { useLang } from '../app/lang';
 import { categoryName } from '../app/names';
+import { go, useView } from '../app/router';
 import { type BudgetStatus, suggestBudget } from '../core/budgets';
 import { type Cents, sum } from '../core/money';
 import { setBudget } from '../data/actions';
@@ -12,13 +13,32 @@ import { CategoryGrid, categoryIds } from '../ui/CategoryGrid';
 import { Fields, MoneyField } from '../ui/fields';
 import { iconOf } from '../ui/icons';
 import { Sheet, useClose } from '../ui/Sheet';
+import { Goals } from './goals';
 import { byPressure } from './home';
 
 /** Not worth a budget below this much a month. */
 const WORTH_IT = 2000;
 const IDEAS = 4;
 
+const VIEWS = ['limits', 'goals'] as const;
+
 export function Budgets() {
+  const { open } = useApp();
+  const { t } = useLang();
+  const view = useView() === 'goals' ? 'goals' : 'limits';
+  return (
+    <>
+      <header className="top">
+        <h1>{t.budgets.title}</h1>
+        <IconButton icon={Plus} label={view === 'goals' ? t.goals.add : t.budgets.add} onClick={() => open({ sheet: view === 'goals' ? 'goal' : 'budget' })} />
+      </header>
+      <Segmented label={t.goals.show} value={view} options={VIEWS.map((value) => ({ value, label: t.goals[value] }))} onChange={(next) => go('budgets', next === 'goals' ? next : '')} />
+      {view === 'goals' ? <Goals /> : <Limits />}
+    </>
+  );
+}
+
+function Limits() {
   const { data, summary, today, open, act } = useApp();
   const { t, dollars, date } = useLang();
   const { budgets, usualMonth } = summary;
@@ -35,10 +55,6 @@ export function Budgets() {
 
   return (
     <>
-      <header className="top">
-        <h1>{t.budgets.title}</h1>
-        <IconButton icon={Plus} label={t.budgets.add} onClick={() => open({ sheet: 'budget' })} />
-      </header>
       {budgets.length === 0 && (
         <Empty icon={ChartPie} title={t.budgets.empty} text={t.budgets.emptyText}>
           <Button onClick={() => open({ sheet: 'budget' })}>{t.budgets.add}</Button>

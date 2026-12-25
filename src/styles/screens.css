@@ -1154,6 +1154,179 @@ button.cal-day:active {
   font-weight: 650;
 }
 
+/* --- Goals ---------------------------------------------------------------------------------------------- */
+
+.goal {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 13px;
+  width: 100%;
+  padding: 14px 16px;
+  text-align: left;
+}
+
+.goal + .goal {
+  box-shadow: inset 0 1px 0 var(--hair);
+}
+
+.goal .disc {
+  grid-row: 1 / 4;
+  align-self: start;
+}
+
+/* Only two lines: the icon goes in the middle of them. */
+.goal:not(:has(.meter)) .disc {
+  grid-row: 1 / 3;
+  align-self: center;
+}
+
+/* In big text the amount goes under the name, so no word is cut. */
+.goal .between {
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+}
+
+.goal b {
+  font-weight: 600;
+  overflow-wrap: break-word;
+}
+
+.goal .between .num {
+  flex: none;
+}
+
+.goal .meter {
+  margin: 7px 0 5px;
+}
+
+.wide-meter {
+  margin: 0 6px 6px;
+}
+
+.pay .btn.small {
+  justify-self: start;
+  margin: 6px 0 -4px -16px;
+}
+
+/* Where the money of a week or a pay goes. */
+.split {
+  display: flex;
+  gap: 3px;
+  height: 14px;
+  margin: 4px 0;
+}
+
+.split i {
+  flex: 0 1 0;
+  min-width: 8px;
+  border-radius: 5px;
+}
+
+.split i:first-child {
+  border-radius: 9px 5px 5px 9px;
+}
+
+.split i:last-child {
+  border-radius: 5px 9px 9px 5px;
+}
+
+.split i:only-child {
+  border-radius: 9px;
+}
+
+.c-bills {
+  background: var(--mute);
+}
+
+.c-goals {
+  background: var(--violet);
+}
+
+.c-you {
+  background: linear-gradient(90deg, var(--gold-from), var(--gold-to));
+}
+
+.c-stays {
+  background: var(--track);
+  box-shadow: inset 0 0 0 1px var(--mute);
+}
+
+.part {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.part::before {
+  flex: none;
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--mute);
+}
+
+.k-goals::before {
+  background: var(--violet);
+}
+
+.k-you::before {
+  background: var(--gold-to);
+}
+
+.k-stays::before {
+  background: var(--track);
+  box-shadow: inset 0 0 0 1px var(--mute);
+}
+
+.part small {
+  display: block;
+  color: var(--mute);
+  font-size: 0.8125rem;
+  font-weight: 450;
+}
+
+.where {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+}
+
+.keys-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.keys-line .part {
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.keys-line b {
+  font-weight: 650;
+}
+
+.split-head {
+  margin: 0 6px;
+}
+
+.split-head .split {
+  margin-top: 16px;
+}
+
+.big {
+  font-size: 2.375rem;
+  font-weight: 700;
+  letter-spacing: -0.7px;
+  line-height: 1.15;
+}
+
 /* --- Repeats, categories, settings ------------------------------------------------------------------ */
 
 .found {

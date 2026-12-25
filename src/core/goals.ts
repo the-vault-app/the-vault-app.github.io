@@ -1,7 +1,9 @@
 import type { Account, Goal, GoalLink, Id, Transaction } from '../data/model';
 import { paidByGoal } from './balances';
-import { addDays, diffDays, type ISODate } from './dates';
+import { addDays, diffDays, type ISODate, weekStartOf } from './dates';
 import { type Cents, sum } from './money';
+import { payerIn } from './payments';
+import type { Summary } from './summary';
 
 /** What a goal still wants. */
 export interface GoalNeed {
@@ -169,4 +171,33 @@ export function findMove(goals: readonly GoalView[], txs: readonly Transaction[]
     if (tx) return { tx, goals: group.map(({ goal }) => goal.id) };
   }
   return null;
+}
+
+/** The bank account money for goals goes out of, and comes back to. */
+export const bankFor = ({ accounts, settings }: Pick<Summary, 'accounts' | 'settings'>): Account | undefined => payerIn(accounts.map(({ account }) => account))(settings.pay ?? {});
+
+/** The balance you typed this week may already have felt money you moved. */
+export function mayHaveFelt(summary: Pick<Summary, 'accounts' | 'settings' | 'today'>): boolean {
+  const bank = bankFor(summary);
+  return bank?.balanceFrom === 'you' && bank.balanceDate >= weekStartOf(summary.today, summary.settings.weekStartsOn);
+}
+
+/** Which goal could cover what is missing for a bill, and with how much. The fullest one that is in your accounts. */
+export function coverFor({ goals, week }: Pick<Summary, 'goals' | 'week'>): { view: GoalView; cents: Cents } | null {
+  const view = goals.filter(({ inside, holds }) => inside && holds > 0).sort((a, b) => b.holds - a.holds)[0];
+  return week.short && view ? { view, cents: Math.min(view.holds, week.short.cents) } : null;
+}
+
+/** A purchase older than this was said long ago, or never will be. */
+const BOUGHT_DAYS = 60;
+
+/** Purchases that could be the thing this goal was for, the closest in price first. */
+export function purchasesFor({ txs, links, accounts, today }: Pick<Summary, 'txs' | 'links' | 'accounts' | 'today'>, { goal, holds }: GoalView): Transaction[] {
+  const price = goal.target ?? holds;
+  const counts = new Set(accounts.filter(({ account }) => account.spendable || account.type === 'card').map(({ account }) => account.id));
+  const off = ({ cents }: Transaction) => Math.abs(-cents - price);
+  return txs
+    .filter((tx) => tx.kind === 'expense' && tx.cents < 0 && -tx.cents * 2 >= price && !tx.goal && !links.has(tx.id) && tx.source !== 'adjustment' && counts.has(tx.accountId) && tx.date >= addDays(today, -BOUGHT_DAYS))
+    .sort((a, b) => off(a) - off(b))
+    .slice(0, 3);
 }

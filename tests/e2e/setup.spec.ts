@@ -62,10 +62,9 @@ test('with pay coming in, the number comes from the pay', async ({ page }) => {
   await page.getByRole('radio', { name: t.plan.yes }).click();
   await expect(page.getByRole('button', { name: t.setup.finish })).toBeDisabled();
   await page.getByLabel(t.plan.pay).fill('640');
-  await page.getByLabel(t.plan.savings).fill('100');
-  await expect(page.locator('.result .sr')).toHaveText('$540 a week');
+  await expect(page.locator('.result .sr')).toHaveText('$640 a week');
   await page.getByRole('button', { name: t.setup.finish }).click();
-  await expect(hands(page, t).weekly).toHaveText('$540');
+  await expect(hands(page, t).weekly).toHaveText('$640');
 });
 
 test('everything can be skipped and done later', async ({ page }) => {

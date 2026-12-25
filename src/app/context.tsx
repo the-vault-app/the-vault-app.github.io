@@ -18,6 +18,11 @@ export type SheetRequest =
   | { sheet: 'start' }
   | { sheet: 'why' }
   | { sheet: 'lasts' }
+  | { sheet: 'split' }
+  | { sheet: 'goal'; id?: Id }
+  | { sheet: 'goal-move'; id: Id; way: 'in' | 'out' }
+  | { sheet: 'goal-place'; id: Id; place: Id | undefined }
+  | { sheet: 'goal-buy'; id: Id }
   | { sheet: 'plan'; mode?: 'savings' | 'pay' }
   | { sheet: 'tx'; id: Id }
   | { sheet: 'budget'; categoryId?: Id }

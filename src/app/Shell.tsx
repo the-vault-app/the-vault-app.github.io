@@ -8,6 +8,7 @@ import { Bills, BillSheet } from '../features/bills';
 import { Budgets, BudgetSheet } from '../features/budgets';
 import { CategoriesSheet } from '../features/categories';
 import { EraseSheet } from '../features/erase';
+import { GoalBuySheet, GoalMoveSheet, GoalPlaceSheet, GoalSheet } from '../features/goal';
 import { Home } from '../features/home';
 import { HistorySheet, ImportSheet } from '../features/import';
 import { LastsSheet, WhySheet } from '../features/numbers';
@@ -18,6 +19,7 @@ import { DebtSheet } from '../features/debts';
 import { RepeatSheet } from '../features/repeats';
 import { RestoreSheet } from '../features/restore';
 import { Settings } from '../features/settings';
+import { SplitSheet } from '../features/split';
 import { StartSheet } from '../features/start';
 import { TxSheet } from '../features/tx';
 import { cx } from '../ui/bits';
@@ -108,6 +110,16 @@ function AnySheet({ request, onClose }: { request: OpenSheet; onClose: () => voi
       return <WhySheet onClose={onClose} />;
     case 'lasts':
       return <LastsSheet onClose={onClose} />;
+    case 'split':
+      return <SplitSheet onClose={onClose} />;
+    case 'goal':
+      return <GoalSheet id={request.id} onClose={onClose} />;
+    case 'goal-move':
+      return <GoalMoveSheet id={request.id} way={request.way} onClose={onClose} />;
+    case 'goal-place':
+      return <GoalPlaceSheet id={request.id} place={request.place} onClose={onClose} />;
+    case 'goal-buy':
+      return <GoalBuySheet id={request.id} onClose={onClose} />;
     case 'plan':
       return <PlanSheet mode={request.mode} onClose={onClose} />;
     case 'tx':

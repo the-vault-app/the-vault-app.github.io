@@ -1,6 +1,6 @@
 import { isBuiltin } from '../core/categories';
 import { isOperation } from '../core/merchants';
-import type { Account, Id, Recurring, Transaction, VaultData } from '../data/model';
+import type { Account, Goal, Id, Recurring, Transaction, VaultData } from '../data/model';
 import type { Words } from '../i18n/en';
 
 export function accountName({ name, bank, type }: Pick<Account, 'name' | 'bank' | 'type'>, t: Words): string {
@@ -11,6 +11,8 @@ export function accountName({ name, bank, type }: Pick<Account, 'name' | 'bank' 
 export function categoryName(data: VaultData, id: Id, t: Words): string {
   return isBuiltin(id) ? t.categories[id] : (data.category.get(id)?.name ?? t.categories.other);
 }
+
+export const goalName = ({ name }: Pick<Goal, 'name'>, t: Words): string => name || t.goals.unnamed;
 
 export function txName(tx: Transaction, data: VaultData, t: Words): string {
   if (tx.merchant === 'quick') return tx.note || (tx.kind === 'income' ? t.income[tx.incomeType ?? 'other'] : categoryName(data, tx.categoryId, t));

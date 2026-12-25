@@ -88,11 +88,11 @@ export function Row({ icon, title, sub, value, valueSub, onClick, chevron = fals
   );
 }
 
-/** Fills up as money is used. Amber near the limit, then red. */
-export function Meter({ used, limit, label }: { used: Cents; limit: Cents; label: string }) {
+/** Fills up as money is used. Amber near the limit, then red. `good` stays gold: filling up is the point. */
+export function Meter({ used, limit, label, good = false }: { used: Cents; limit: Cents; label: string; good?: boolean }) {
   const share = limit > 0 ? Math.min(1, Math.max(0, used / limit)) : used > 0 ? 1 : 0;
   return (
-    <span className={cx('meter', toneOf(used, limit))} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)}>
+    <span className={cx('meter', !good && toneOf(used, limit))} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)}>
       <i style={{ width: `${share * 100}%` }} />
     </span>
   );

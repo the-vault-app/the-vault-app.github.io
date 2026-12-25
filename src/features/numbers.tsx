@@ -35,6 +35,7 @@ export function WhySheet({ onClose }: { onClose: () => void }) {
       <Tile className="steps">
         <Step label={t.why.inAccounts} value={money(has.accounts)} />
         {has.newOnCards > 0 && <Step label={t.why.newOnCards} value={off(has.newOnCards)} />}
+        {has.goals > 0 && <Step label={t.goals.aside} value={off(has.goals)} />}
         {has.cushion > 0 && <Step label={t.why.cushion} value={off(has.cushion)} />}
         {week.base !== has.available && <Step label={t.why.addBack} value={money(week.base - has.available, { sign: 'always' })} />}
         <Step strong label={t.why.base} value={money(week.base)} />
@@ -61,7 +62,7 @@ export function WhySheet({ onClose }: { onClose: () => void }) {
             ))}
           </ul>
         )}
-        {limit.goals > 0 && <Step label={t.why.savings(day)} value={off(limit.goals)} />}
+        {limit.goals > 0 && <Step label={t.why.goals(day)} value={off(limit.goals)} />}
         <Step strong={!week.capped} label={t.why.split(limit.weeks)} value={money(week.capped ? each : week.allowance)} />
         {week.capped && <Step strong label={t.why.capped} value={money(week.allowance)} />}
         <Step label={t.why.spent} value={off(week.spent)} />

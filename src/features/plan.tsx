@@ -29,7 +29,6 @@ export function usePlanForm(data: VaultData, today: ISODate, wanted?: Settings['
   const [pay, setPay] = useState<Cents | null>(settings.pay?.cents ?? lastPay?.cents ?? null);
   const [cadence, setCadence] = useState<Cadence>(settings.pay?.cadence ?? 'weekly');
   const [anchor, setAnchor] = useState(() => nextOccurrence(settings.pay ?? { cadence: 'weekly', anchor: lastPay?.date ?? weekStart }, addDays(today, 1)));
-  const [savings, setSavings] = useState<Cents | null>(settings.weeklySavings || null);
   const [cushion, setCushion] = useState<Cents | null>(settings.cushion || null);
 
   const target = addDays(weekStart, weeks * 7 - 1);
@@ -37,7 +36,7 @@ export function usePlanForm(data: VaultData, today: ISODate, wanted?: Settings['
   const patch: Partial<Settings> = {
     mode,
     cushion: Math.max(0, cushion ?? 0),
-    ...(mode === 'savings' ? { target } : { weeklySavings: Math.max(0, savings ?? 0), ...(pay && { pay: planPay(settings.pay, { cents: pay, cadence, next: anchor }, today) }) }),
+    ...(mode === 'savings' ? { target } : pay && { pay: planPay(settings.pay, { cents: pay, cadence, next: anchor }, today) }),
   };
   const changes = (current: VaultData) => changeSettings(current, patch, today);
   const result = useMemo(() => (missing ? null : summarize(applyChanges(data, changes(data)), today).week.allowance), [data, today, missing, JSON.stringify(patch)]);
@@ -61,7 +60,6 @@ export function usePlanForm(data: VaultData, today: ISODate, wanted?: Settings['
             <MoneyField label={t.plan.pay} value={pay} onChange={setPay} />
             <SelectField label={t.plan.often} value={cadence} options={PAY_CADENCES.map((value) => ({ value, label: t.cadence[value] }))} onChange={setCadence} />
             <DateField label={t.plan.nextPay} value={anchor} min={today} onChange={(next) => setAnchor(maxDate(next, today))} />
-            <MoneyField label={t.plan.savings} value={savings} onChange={setSavings} />
           </>
         )}
         <MoneyField label={t.plan.cushion} hint={t.plan.cushionText} value={cushion} onChange={setCushion} />
