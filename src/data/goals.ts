@@ -2,7 +2,7 @@ import { addDays, type ISODate, maxDate, minDate, weekStartOf } from '../core/da
 import { bankFor, comingBack, coverFor, type GoalView, mostIn } from '../core/goals';
 import { type Cents, sum } from '../core/money';
 import { summarize, type Summary } from '../core/summary';
-import { evened, explain, type Moment, quickAdd, quickCash, type QuickEntry, unmoved } from './actions';
+import { evened, explain, type Moment, movesOf, placed, putBy, quickAdd, quickCash, type QuickEntry, unmoved } from './actions';
 import { type Account, chain, type Change, drop, type Goal, type GoalLink, type Id, newId, put, type Transaction, type VaultData } from './model';
 
 /** Everything you can do with a savings goal. The money stays where it is: the app only counts it apart, or follows it when you moved it. */
@@ -38,17 +38,17 @@ export const removeGoal = (data: VaultData, id: Id): Change[] => (data.goal.has(
 const weekOf = ({ settings, today }: Summary): ISODate => weekStartOf(today, settings.weekStartsOn);
 
 /** The goal, with this much more put away for this week, up to what it still wants. Below zero when it came back out. */
-function counted(goal: Goal, week: ISODate, cents: Cents, wants: Cents): Goal {
-  const before = goal.puts?.find((one) => one.week === week)?.cents ?? 0;
+function counted(goal: Goal, week: ISODate, cents: Cents, wants: Cents, tx?: Id): Goal {
+  const before = goal.puts?.find((one) => one.week === week);
   const others = (goal.puts ?? []).filter((one) => one.week !== week && one.week > addDays(week, -7 * PUT_WEEKS));
-  const most = before + Math.max(0, wants);
-  return { ...goal, puts: [...others, { week, cents: Math.max(0, Math.min(most, before + cents)), most }] };
+  const moves = [...(before ? movesOf(before) : []), { cents, most: (before?.cents ?? 0) + Math.max(0, wants), ...(tx && { tx }) }];
+  return { ...goal, puts: [...others, { week, cents: putBy(moves), moves }] };
 }
 
 /** Money that went to where goals are kept, or came back. The bank's own line takes its place later. */
-function transfer(data: VaultData, bank: Account, cents: Cents, goal: GoalLink, since: ISODate, { today, now }: Moment, { inBalance = false }: MoveOptions): Change[] {
+function transfer(data: VaultData, bank: Account, cents: Cents, goal: GoalLink, since: ISODate, { today, now }: Moment, { inBalance = false }: MoveOptions, id = newId()): Change[] {
   const tx: Transaction = {
-    id: newId(),
+    id,
     accountId: bank.id,
     // Not in the balance yet: it has to count on top of it.
     date: inBalance ? minDate(today, bank.balanceDate) : maxDate(today, bank.balanceDate),
@@ -72,7 +72,7 @@ export function putAway(data: VaultData, moment: Moment, options: MoveOptions = 
   const summary = summarize(data, moment.today);
   const week = weekOf(summary);
   const asked = summary.goals.filter((view) => view.week > 0);
-  const answer = (view: GoalView, saved: Cents) => put('goal', { ...counted(view.goal, week, view.week, view.week), saved: view.goal.saved + saved, answered: week });
+  const answer = (view: GoalView, saved: Cents, tx?: Id) => put('goal', { ...counted(view.goal, week, view.week, view.week, tx), saved: view.goal.saved + saved, answered: week });
   const bank = bankFor(summary);
   const places = [...new Set(asked.filter(({ inside }) => !inside).map(({ goal }) => goal.accountId!))];
   return chain(
@@ -82,7 +82,8 @@ export function putAway(data: VaultData, moment: Moment, options: MoveOptions = 
       const there = asked.filter(({ inside, goal }) => !inside && goal.accountId === place);
       if (!bank) return [];
       const parts = there.map((view) => ({ id: view.goal.id, cents: view.week }));
-      return [...there.map((view) => answer(view, 0)), ...transfer(now, bank, -sum(parts.map(({ cents }) => cents)), { parts, with: place, yes: true }, week, moment, options)];
+      const id = newId();
+      return [...there.map((view) => answer(view, 0, id)), ...transfer(now, bank, -sum(parts.map(({ cents }) => cents)), { parts, with: place, yes: true }, week, moment, options, id)];
     }),
   );
 }
@@ -101,7 +102,8 @@ export function moveMoney(data: VaultData, id: Id, wanted: Cents, moment: Moment
   const cents = wanted > 0 ? Math.min(wanted, options.inBalance ? mostIn(summary, view) : summary.week.free) : -Math.min(-wanted, view.holds);
   if (!cents) return [];
   const week = weekOf(summary);
-  const goal = counted(view.goal, week, cents, view.wants);
+  const tx = newId();
+  const goal = counted(view.goal, week, cents, view.wants, view.inside ? undefined : tx);
   if (view.inside) return [put('goal', { ...goal, saved: goal.saved + cents })];
   const bank = bankFor(summary);
   if (!bank) return [];
@@ -110,7 +112,7 @@ export function moveMoney(data: VaultData, id: Id, wanted: Cents, moment: Moment
   const away = cents + here;
   return [
     put('goal', here ? { ...goal, saved: goal.saved - here, returned: (goal.returned ?? 0) - here } : goal),
-    ...(away ? transfer(data, bank, -away, { parts: [{ id, cents: away }], with: goal.accountId }, week, moment, options) : []),
+    ...(away ? transfer(data, bank, -away, { parts: [{ id, cents: away }], with: goal.accountId }, week, moment, options, tx) : []),
   ];
 }
 
@@ -123,7 +125,7 @@ export function linkMove(data: VaultData, txId: Id, { today }: Pick<Moment, 'tod
   const goals = parts.map(({ id, cents }) => ({ goal: data.goal.get(id)!, cents }));
   return [
     put('transaction', { ...moved(tx), since: week, goal: { parts, with: goals[0]!.goal.accountId, yes: true } }),
-    ...goals.map(({ goal, cents }) => put('goal', { ...counted(goal, week, cents, cents), answered: week })),
+    ...goals.map(({ goal, cents }) => put('goal', { ...counted(goal, week, cents, cents, tx.id), answered: week })),
   ];
 }
 
@@ -137,22 +139,23 @@ export function placeGoal(data: VaultData, id: Id, place: Id | undefined, { move
   const { holds, here, inside } = view;
   const bank = bankFor(summary);
   // From now on it's all in one place.
-  const goal: Goal = view.over ? { ...view.goal, returned: (view.goal.returned ?? 0) - view.over } : view.goal;
-  if (!isMoved || !holds || !bank) return [put('goal', { ...goal, accountId: place })];
+  const stays = put('goal', { ...view.goal, accountId: place, returned: (view.goal.returned ?? 0) - view.over || undefined });
+  if (!isMoved || !holds || !bank) return [stays];
   // From one place to the other, by way of your bank.
   if (!inside && place) return chain(data, (d) => placeGoal(d, id, undefined, { moved: isMoved, ...options }, moment), (d) => placeGoal(d, id, place, { moved: isMoved, ...options }, moment));
   const cents = inside ? holds : here - holds;
-  if (!cents) return [put('goal', { ...goal, accountId: place })];
-  return [
-    put('goal', { ...goal, accountId: place, saved: goal.saved - cents }),
-    ...transfer(data, bank, -cents, { parts: [{ id, cents }], with: inside ? place : goal.accountId, placed: true }, weekOf(summary), moment, options),
-  ];
+  if (!cents) return [stays];
+  const was = view.goal.accountId;
+  const link: GoalLink = { parts: [{ id, cents }], with: inside ? place : was, placed: { cents, was, over: view.over } };
+  return [put('goal', placed(view.goal, link, cents)), ...transfer(data, bank, -cents, link, weekOf(summary), moment, options)];
 }
 
 export type Bought = { txId: Id } | (Omit<QuickEntry, 'accountId'> & { /** Nothing for cash. */ accountId?: Id | undefined });
 
 /** Links the purchase to the goal. The goal pays what it can, the rest is from your week like any other purchase. */
-export function buyWithGoal(data: VaultData, id: Id, what: Bought, moment: Moment): Change[] {
+export function buyWithGoal(data: VaultData, id: Id, what: Bought, { today, now }: Moment, { inBalance = false }: MoveOptions = {}): Change[] {
+  const account = 'txId' in what ? undefined : data.account.get(what.accountId ?? '');
+  const moment = { today, now: inBalance && account ? account.balanceAt - 1 : now };
   const { goals } = summarize(data, moment.today);
   const view = goals.find(({ goal }) => goal.id === id);
   if (!view) return [];

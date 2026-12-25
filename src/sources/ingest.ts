@@ -7,11 +7,12 @@ import { findPayments, LATE_DAYS, openAccounts } from '../core/payments';
 import { changeFrom, hasDates, linkRepeats, provesPayment } from '../core/repeats';
 import { cadenceDays } from '../core/schedule';
 import { fold } from '../core/text';
-import { deleteAccount, evened, relink, unmoved } from '../data/actions';
+import { deleteAccount, evened, relink, unmoved, unnamed } from '../data/actions';
 import {
   type Account,
   applyChanges,
   type BalanceSnapshot,
+  type Explained,
   type CardFacts,
   chain,
   type Change,
@@ -69,9 +70,9 @@ const priceGap = (tx: Transaction, line: ParsedLine): number => Math.abs(tx.cent
 const closePrice: Fits = (tx, line) => tx.cents > 0 === line.cents > 0 && priceGap(tx, line) <= 0.15;
 
 /** Pairs bank lines with what you typed, as many as possible: whatever misses its line counts twice. */
-function pairOff(typed: readonly Transaction[], lines: readonly ParsedLine[], fits: Fits): Map<ParsedLine, Transaction> {
+function pairOff(typed: readonly Transaction[], lines: readonly ParsedLine[], fits: Fits, unlikely: Fits = () => false): Map<ParsedLine, Transaction> {
   const distance = (tx: Transaction, line: ParsedLine): number => {
-    const days = diffDays(tx.date, line.date);
+    const days = diffDays(tx.date, line.date) + (unlikely(tx, line) ? 2 * POSTING_DAYS : 0);
     // An account prints the day it was posted, rarely before you typed it. A card prints the day you bought it: you typed it a day late.
     const wait = days >= 0 ? days : line.posted ? 0.5 : POSTING_DAYS - days;
     return samePrice(tx, line) ? wait : wait + 2 + 50 * priceGap(tx, line);
@@ -152,7 +153,8 @@ function confirmedBy(all: readonly ParsedLine[], account: Account, data: VaultDa
     return late >= -1 && late <= POSTING_DAYS && (samePrice(tx, line) || (close && tx.kind === 'expense' && closePrice(tx, line)));
   };
 
-  const found = pairOff(here, lines, (tx, line) => fits(tx, line, bought.has(line)));
+  // Money you moved for a goal goes before a purchase of the same price.
+  const found = pairOff(here, lines, (tx, line) => fits(tx, line, bought.has(line)), (tx, line) => tx.kind === 'expense' && looksMoved(what.get(line)!));
   const left = lines.filter((line) => !found.has(line));
   return new Map([...proven, ...found, ...pairOff(elsewhere, left, (tx, line) => fits(tx, line, false) && (tx.kind !== 'expense' || what.get(line)!.kind !== 'transfer'))]);
 }
@@ -217,9 +219,8 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
   }
 
   const confirmed = confirmedBy(statement.lines.filter((line) => !known.has(line)), account, data);
-  // Goals pay the bank's price, each purchase after the one before.
-  let priced = data;
   const replaced: Transaction[] = [];
+  const gaps: Explained[] = [];
   const fresh: Transaction[] = [];
   const lines = statement.lines.map((line): LineReview => {
     const here = known.get(line);
@@ -258,9 +259,8 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
         planned: quick.planned,
         createdAt: quick.createdAt,
         ...(isAfterBalance(account, quick) && { typed: true }),
-        ...(quick.goal && { goal: relink(priced, quick, tx), since: quick.since }),
+        ...(quick.goal && { goal: quick.goal, since: quick.since }),
       };
-      if (quick.goal) priced = applyChanges(priced, [put('transaction', merged)]);
       return { status: 'matched', tx: merged, ...(quick.cents !== line.cents && { typed: quick.cents }) };
     }
     if (identity.reversal) {
@@ -272,6 +272,13 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     fresh.push(tx);
     return { status: 'new', tx };
   });
+
+  // Goals pay the bank's price.
+  let priced = data;
+  for (const tx of cheaperFirst(lines.filter(({ tx: { goal }, status }) => goal && status === 'matched').map(({ tx }) => tx), data)) {
+    tx.goal = relink(priced, data.transaction.get(tx.id)!, tx);
+    priced = applyChanges(priced, [put('transaction', tx)]);
+  }
 
   const changes: Change[] = lines.filter(({ status }) => status !== 'known').map(({ tx }) => put('transaction', tx));
 
@@ -291,8 +298,8 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     const until = gapEnd(gap, account);
     const explained = sum(fresh.filter((tx) => tx.kind === gap.kind && tx.date > since && tx.date <= until && !bills.has(tx.id)).map((tx) => tx.cents));
     if (!explained && statement.to < until) continue;
-    replaced.push(gap);
     const left = statement.to >= until ? null : shrinkGap(gap, explained);
+    gaps.push({ gap, cents: gap.cents - (left?.cents ?? 0) });
     changes.push(left ? put('transaction', left) : drop('transaction', gap.id));
   }
 
@@ -317,6 +324,7 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     matched: count('matched'),
     at,
     replaced,
+    ...(gaps.length && { gaps }),
     accountBefore: existing ?? null,
     facts: factsOf(statement),
   };
@@ -452,10 +460,25 @@ function factsWithout({ facts, accountBefore }: ImportBatch, account: Account, o
 /** Takes an import back out, even from under newer ones. Everything you typed comes back. */
 export const undoImport = (batch: ImportBatch, data: VaultData): Change[] => evened(data, withoutImport(batch, data));
 
+/** Goals pay each purchase after the one before. What costs less than it did goes first: that money can pay for the others. */
+function cheaperFirst(txs: readonly Transaction[], data: VaultData): Transaction[] {
+  const more = ({ id, cents }: Transaction) => Math.max(0, (data.transaction.get(id)?.cents ?? cents) - cents);
+  return [...txs].sort((a, b) => Number(more(a) > 0) - Number(more(b) > 0));
+}
+
 /** What you typed, back in the place of the bank's line. What you said about your goals since then still counts. */
 function stillFor(data: VaultData, typed: Transaction): Transaction {
   const now = data.transaction.get(typed.id);
-  return !now || (!now.goal && !typed.goal) ? typed : { ...typed, goal: relink(data, now, typed), since: now.since };
+  if (!now || (!now.goal && !typed.goal)) return typed;
+  const goal = relink(data, now, typed);
+  const isSame = goal?.from === typed.goal?.from && JSON.stringify(goal?.parts) === JSON.stringify(typed.goal?.parts);
+  return { ...typed, goal: isSame ? typed.goal : goal, since: now.since };
+}
+
+/** "Not tracked" money the way an older version kept it with a statement, without what got a name since. */
+function sinceThen(data: VaultData, gap: Transaction): Transaction {
+  const named = [...data.transaction.values()].flatMap(({ explains }) => (explains?.gap.id === gap.id ? explains.cents : []));
+  return { ...gap, cents: gap.cents - sum(named) };
 }
 
 function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
@@ -492,14 +515,15 @@ function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
     const bill = billAfter && same(other.bill?.before, billAfter) ? { ...other.bill!, before: billBefore } : other.bill;
     changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0, others.filter(({ at }) => at < other.at)), ...(bill && { bill }) }));
   });
-  // Goals pay each purchase after the one before.
   let priced = data;
-  for (const tx of before.values()) {
+  for (const tx of cheaperFirst([...before.values()], data)) {
     if (!data.account.has(tx.accountId)) continue;
-    const back = put('transaction', stillFor(priced, tx));
+    const back = put('transaction', tx.source === 'adjustment' ? sinceThen(data, tx) : stillFor(priced, tx));
     priced = applyChanges(priced, [back]);
     changes.push(back);
   }
+  const now = applyChanges(data, changes);
+  changes.push(...chain(now, ...(batch.gaps ?? []).map((one) => (then: VaultData) => unnamed(then, one))));
 
   for (const date of [addDays(batch.from, -1), batch.to]) {
     const snapshot = data.snapshot.get(`${batch.accountId}:${date}`);

@@ -315,10 +315,13 @@ function MoveForm({ view, way }: { view: GoalView; way: 'in' | 'out' }) {
   const close = useClose();
   const isIn = way === 'in';
   // As it was when the sheet opened: once saved, the limits move.
-  const [most] = useState(() => (isIn ? mostIn(summary, view) : view.holds));
+  const [before] = useState(() => ({ most: isIn ? mostIn(summary, view) : view.holds, free: summary.week.free }));
   const [cents, setCents] = useState<Cents | null>(null);
   const [asking, setAsking] = useState(false);
+  /** It moved after you typed your balance, so it can't be more than what is there now. */
+  const [isNew, setNew] = useState(false);
   const { goal, here } = view;
+  const most = isIn && isNew ? before.free : before.most;
   // Nothing to move at the bank when it's there already.
   const stays = view.inside || (!isIn && here > 0 && (cents ?? 0) <= here);
   const tooMuch = !!cents && cents > most;
@@ -327,9 +330,12 @@ function MoveForm({ view, way }: { view: GoalView; way: 'in' | 'out' }) {
     if (!ready) return;
     void act((data) => moveMoney(data, goal.id, isIn ? cents : -cents, now(), { inBalance }), isIn ? t.goals.didPut(money(cents)) : t.goals.didTake(money(cents))).then((saved) => saved && close());
   };
-  // More than there is now: it can only have left before you typed your balance.
-  const isGone = isIn && (cents ?? 0) > summary.week.free;
-  const next = () => (!stays && !isGone && mayHaveFelt(summary) ? ready && setAsking(true) : save(isGone));
+  const next = () => (!stays && mayHaveFelt(summary) ? ready && setAsking(true) : save(false));
+  const pick = (inBalance: boolean) => {
+    if (inBalance || !isIn || (cents ?? 0) <= before.free) return save(inBalance);
+    setAsking(false);
+    setNew(true);
+  };
   return (
     <form
       className="stack"
@@ -345,12 +351,15 @@ function MoveForm({ view, way }: { view: GoalView; way: 'in' | 'out' }) {
           hint={isIn ? t.goals.mostIn(money(most)) : t.goals.mostOut(money(most))}
           error={tooMuch ? (isIn ? t.goals.tooMuchIn(money(most)) : t.goals.tooMuchOut(money(most))) : null}
           value={cents}
-          onChange={setCents}
+          onChange={(value) => {
+            setCents(value);
+            setNew(false);
+          }}
           focus
         />
       </Fields>
       {asking ? (
-        <InBalance into={!isIn} disabled={!ready} onPick={save} />
+        <InBalance into={!isIn} disabled={!ready} onPick={pick} />
       ) : (
         <Button type="submit" disabled={!ready}>
           {stays ? (isIn ? t.goals.put : t.goals.take) : t.goals.movedIt}
@@ -424,6 +433,15 @@ function BuyForm({ view }: { view: GoalView }) {
   const [categoryId, setCategoryId] = useState<Id>('shopping');
   const said = t.goals.didBuy;
   const paid = Math.min(cents ?? 0, holds);
+  // Typed on the day of the balance: which came first?
+  const account = choices.find(({ id }) => id === accountId);
+  const felt = account?.balanceFrom === 'you' && account.balanceDate === day;
+  const [asking, setAsking] = useState(false);
+  const save = (inBalance: boolean) => {
+    if (!cents || cents <= 0) return;
+    const what = { cents, date: day, categoryId, accountId: accountId === CASH ? undefined : accountId };
+    void act((current) => buyWithGoal(current, goal.id, what, now(), { inBalance }), said).then((saved) => saved && close());
+  };
   const wallet = choices.some(({ type }) => type === 'cash');
   return (
     <>
@@ -448,9 +466,8 @@ function BuyForm({ view }: { view: GoalView }) {
         className="stack"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!cents || cents <= 0) return;
-          const what = { cents, date: day, categoryId, accountId: accountId === CASH ? undefined : accountId };
-          void act((current) => buyWithGoal(current, goal.id, what, now()), said).then((saved) => saved && close());
+          if (felt) setAsking(true);
+          else save(false);
         }}
       >
         <Section title={found.length ? t.goals.type : t.goals.typeOnly}>
@@ -466,9 +483,13 @@ function BuyForm({ view }: { view: GoalView }) {
             {t.goals.pays(money(paid))} {cents > holds ? t.goals.rest(money(cents - holds)) : holds > cents && t.goals.stays(money(holds - cents))}
           </p>
         )}
-        <Button type="submit" disabled={!cents || cents <= 0}>
-          {t.go.save}
-        </Button>
+        {asking && felt ? (
+          <InBalance disabled={!cents || cents <= 0} onPick={save} />
+        ) : (
+          <Button type="submit" disabled={!cents || cents <= 0}>
+            {t.go.save}
+          </Button>
+        )}
       </form>
     </>
   );

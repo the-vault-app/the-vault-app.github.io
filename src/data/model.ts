@@ -74,24 +74,36 @@ export interface Transaction {
   until?: ISODate | undefined;
   /** You typed it at `createdAt`, after that day's balance and before the bank's line took its place. */
   typed?: true | undefined;
-  /** You added it after the balance that had felt it: the "not tracked" money it gave a name to, and how much. */
-  explains?: { gap: Transaction; cents: Cents } | undefined;
+  /** The "not tracked" money it gave a name to, and how much. `known` is the amount that balance did expect, when you corrected it since. */
+  explains?: Explained & { known?: Cents | undefined } | undefined;
+  /** You added it after the balance that had felt it, and nothing was missing there. */
+  late?: true | undefined;
+  /** Bought with cash the app didn't know about, and you typed what is in your wallet since. This much of it. */
+  unseen?: Cents | undefined;
   goal?: GoalLink | undefined;
   createdAt: number;
+}
+
+/** "Not tracked" money as it was, and how much of it got a name. */
+export interface Explained {
+  gap: Transaction;
+  cents: Cents;
 }
 
 /** What a transaction has to do with your savings goals. */
 export interface GoalLink {
   /** Bought: what the goal pays. Moved: what each goal got, below zero when it came back out. One move can be for several. */
   parts: readonly { id: Id; cents: Cents }[];
+  /** Another amount than you said first. Moved for several: what each of them got then. Bought: all the goal had for it. */
+  first?: readonly { id: Id; cents: Cents }[] | undefined;
   /** Moved: the account on the other side, the one the goals are kept in. */
   with?: Id | undefined;
   /** Moved back to pay for what you bought. The purchase already took it from the goal. */
   back?: boolean | undefined;
   /** Moved as your yes for that week. If it didn't happen after all, the week has to be answered again. */
   yes?: true | undefined;
-  /** Moved because the goal is kept somewhere else now. No week gave it anything. */
-  placed?: true | undefined;
+  /** Moved because the goal is kept somewhere else now, so no week gave it anything. How much that was, where it was, and what sat in your bank already. */
+  placed?: { cents: Cents; was?: Id | undefined; over: Cents } | undefined;
   /** Bought: this is what it saved for, so nothing more is needed. */
   done?: true | undefined;
   /** Bought: the goal's money was still in this account. */
@@ -202,6 +214,8 @@ export interface ImportBatch {
   at: number;
   /** What the import replaced, so it can be undone. */
   replaced: Transaction[];
+  /** The "not tracked" money its lines gave a name to. */
+  gaps?: Explained[] | undefined;
   accountBefore: Account | null;
   /** The card payment it set up or moved to the next month, and what was there before. */
   bill?: { before: Recurring | null; after: Recurring } | undefined;
@@ -248,6 +262,14 @@ export interface Settings {
 // ---------------------------------------------------------------------------
 // Phase 2: habits and debt. Typed now so adding them needs no migration.
 
+/** Below zero when it came out. With `tx`, when it moved between accounts. */
+export interface PutMove {
+  cents: Cents;
+  /** All the goal wanted that week. */
+  most: Cents;
+  tx?: Id | undefined;
+}
+
 export interface Goal {
   id: Id;
   /** Empty for the one that was "Put away each week": its name is translated. */
@@ -264,8 +286,8 @@ export interface Goal {
   accountId?: Id | undefined;
   /** First day of the last week you said yes or no for. */
   answered?: ISODate | undefined;
-  /** What went in for a week, up to `most`, what the goal wanted then. This week and the four before it. */
-  puts?: readonly { week: ISODate; cents: Cents; most: Cents }[] | undefined;
+  /** What went in for a week, never more than it wanted, and each time some went in or came out. This week and the four before it. */
+  puts?: readonly { week: ISODate; cents: Cents; moves?: readonly PutMove[] | undefined }[] | undefined;
   /** The day you bought it. Nothing more is saved for it while that purchase is there. */
   bought?: ISODate | undefined;
   /** What it paid for, when that account is gone and its purchases with it. */

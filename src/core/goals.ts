@@ -90,9 +90,11 @@ export interface GoalView {
   week: Cents;
   wants: Cents;
   ready: ISODate | null;
-  /** You bought it from another account, and its money still has to follow. */
+  /** You bought it from another account, and its money still has to follow. When it's in several, one after the other. */
   toMove: Cents;
   toMoveFrom: Id | undefined;
+  /** All of that together. */
+  behind: Cents;
 }
 
 /** Where every goal stands, the oldest first. What it gets each week depends on the bills, so that comes later. */
@@ -103,21 +105,41 @@ export function goalViews(goals: Iterable<Goal>, accounts: readonly Account[], t
     .map((goal) => {
       const own = txs.flatMap((tx) => {
         const parts = tx.goal?.parts.filter(({ id }) => id === goal.id) ?? [];
-        return parts.length ? [{ link: tx.goal!, cents: sum(parts.map(({ cents }) => cents)), paid: paidByGoal(tx) }] : [];
+        return parts.length ? [{ tx, link: tx.goal!, cents: sum(parts.map(({ cents }) => cents)) }] : [];
       });
       const moved = own.filter(({ link }) => link.with);
-      const bought = own.filter(({ link }) => !link.with).map(({ link, cents, paid }) => ({ link, cents: Math.min(cents, paid) }));
+      const bought = own.filter(({ link }) => !link.with).map(({ tx, link, cents }) => ({ tx, link, cents: Math.min(cents, paidByGoal(tx)) }));
       const saved = goal.saved + sum(moved.filter(({ link }) => !link.back).map(({ cents }) => cents));
       const used = (goal.spent ?? 0) + sum(bought.map(({ cents }) => cents));
       // An older one, from before it had a price, doesn't finish it.
       const isBought = !!goal.bought && (!!goal.spent || (used > 0 && bought.some(({ link }) => link.done)));
       const holds = Math.max(0, saved - used);
       const left = isBought ? 0 : goal.target === undefined ? null : Math.max(0, goal.target - holds);
-      const elsewhere = bought.filter(({ link }) => isElsewhere(link.from));
+      const elsewhere = bought.filter(({ link }) => isElsewhere(link.from)).sort((a, b) => (a.tx.date < b.tx.date ? -1 : a.tx.date > b.tx.date ? 1 : a.tx.createdAt - b.tx.createdAt));
+      const cameBack = moved.filter(({ link }) => link.back);
       const waiting = sum(elsewhere.map(({ cents }) => cents));
-      const back = sum(moved.filter(({ link }) => link.back).map(({ cents }) => cents)) + (goal.returned ?? 0);
+      const back = sum(cameBack.map(({ cents }) => cents)) + (goal.returned ?? 0);
       const inside = !isElsewhere(goal.accountId);
       const over = Math.max(0, back - waiting);
+      const behind = Math.max(0, waiting - back);
+      // Each account owes what was bought with its money. What came back for nothing counts for the oldest.
+      const from = (id: Id) => sum(elsewhere.filter(({ link }) => link.from === id).map(({ cents }) => cents)) - sum(cameBack.filter(({ link }) => link.with === id).map(({ cents }) => cents));
+      const owing = [...new Set(elsewhere.map(({ link }) => link.from!))].map((id) => ({ id, cents: Math.max(0, from(id)) }));
+      let spare = Math.max(0, sum(owing.map(({ cents }) => cents)) - behind);
+      for (const one of owing) {
+        const part = Math.min(one.cents, spare);
+        one.cents -= part;
+        spare -= part;
+      }
+      // The purchase can be gone, with the card it was on.
+      const rest = behind - sum(owing.map(({ cents }) => cents));
+      const last = inside ? owing[0]?.id : goal.accountId;
+      if (rest > 0 && last) {
+        const known = owing.find(({ id }) => id === last);
+        if (known) known.cents += rest;
+        else owing.push({ id: last, cents: rest });
+      }
+      const next = owing.find(({ cents }) => cents > 0);
       return {
         goal,
         holds,
@@ -134,9 +156,9 @@ export function goalViews(goals: Iterable<Goal>, accounts: readonly Account[], t
         week: 0,
         wants: 0,
         ready: null,
-        toMove: Math.max(0, waiting - back),
-        // The purchase can be gone, with the card it was on.
-        toMoveFrom: elsewhere.at(-1)?.link.from ?? (waiting > back && !inside ? goal.accountId : undefined),
+        toMove: next?.cents ?? behind,
+        toMoveFrom: next?.id ?? owing[0]?.id,
+        behind,
       };
     });
 }
@@ -159,11 +181,20 @@ function spread(parts: GoalLink['parts'], total: Cents): GoalLink['parts'] {
 export function refit(tx: Transaction, cents: Cents, goals: Iterable<Goal>, txs: Iterable<Transaction>): GoalLink | undefined {
   const link = tx.goal;
   if (!link || cents === tx.cents) return link;
-  if (link.with) return { ...link, parts: spread(link.parts, cents) };
+  if (link.with) {
+    const first = link.first ?? link.parts;
+    const parts = spread(first, cents);
+    return { ...link, parts, first: first.length > 1 && JSON.stringify(parts) !== JSON.stringify(first) ? first : undefined };
+  }
   const paid = paidByGoal(tx);
   const [part] = link.parts;
   if (!part) return link;
-  if (paid < -tx.cents) return part.cents <= -cents ? link : { ...link, parts: [{ id: part.id, cents: -cents }] };
+  if (link.first || paid < -tx.cents) {
+    // It paid all it had.
+    const most = (link.first ?? link.parts)[0]!.cents;
+    const now = Math.min(most, Math.max(0, -cents));
+    return { ...link, parts: [{ id: part.id, cents: now }], first: now < most ? [{ id: part.id, cents: most }] : undefined };
+  }
   const goal = [...goals].find(({ id }) => id === part.id);
   const spare = goal ? goalViews([goal], [], [...txs], '', '')[0]!.holds : 0;
   return { ...link, parts: [{ id: part.id, cents: Math.max(0, Math.min(-cents, paid + spare)) }] };
@@ -190,7 +221,7 @@ export function findMove(goals: readonly GoalView[], gets: (back: Cents) => Read
 export function comingBack({ goal, toMove, toMoveFrom }: GoalView, summary: Pick<Summary, 'accounts' | 'settings' | 'txs' | 'today'>): { since: ISODate; line: Transaction | undefined; mayHaveFelt: boolean } | null {
   const { accounts, txs } = summary;
   if (!toMove || !toMoveFrom) return null;
-  const since = txs.filter((tx) => tx.goal?.from && tx.goal.parts.some(({ id }) => id === goal.id)).map(({ date }) => date).sort()[0] ?? goal.bought ?? addDays(summary.today, -BOUGHT_DAYS);
+  const since = txs.filter((tx) => tx.goal?.from === toMoveFrom && tx.goal.parts.some(({ id }) => id === goal.id)).map(({ date }) => date).sort()[0] ?? goal.bought ?? addDays(summary.today, -BOUGHT_DAYS);
   const counts = new Set(accounts.filter(({ account }) => account.spendable).map(({ account }) => account.id));
   const line = txs.find((tx) => tx.source === 'statement' && !tx.goal && tx.cents === toMove && tx.date >= since && tx.incomeType !== 'pay' && looksMoved(tx) && counts.has(tx.accountId));
   const bank = bankFor(summary);

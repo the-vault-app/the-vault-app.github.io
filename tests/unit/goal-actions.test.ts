@@ -30,7 +30,7 @@ describe('adding a goal and changing it', () => {
   });
 
   test('changing a goal keeps what is in it', () => {
-    let data = world(settings(), account(), goal({ saved: 34000, answered: FRIDAY, weekly: 2000, puts: [{ week: FRIDAY, cents: 2000, most: 2000 }] }));
+    let data = world(settings(), account(), goal({ saved: 34000, answered: FRIDAY, weekly: 2000, puts: [{ week: FRIDAY, cents: 2000 }] }));
     data = and(data, ...saveGoal(data, { name: 'PC', target: 90000, weekly: 3000 }, at(), 'pc'));
     expect(only(data)).toMatchObject({ holds: 34000, answered: true, put: 2000 });
   });

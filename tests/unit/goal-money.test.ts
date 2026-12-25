@@ -103,7 +103,7 @@ describe('buying it', () => {
 });
 
 describe('money moved to where the goal is kept', () => {
-  const kept = goal({ saved: 0, accountId: 'tfsa', weekly: 2000, answered: FRIDAY, puts: [{ week: FRIDAY, cents: 2000, most: 2000 }] });
+  const kept = goal({ saved: 0, accountId: 'tfsa', weekly: 2000, answered: FRIDAY, puts: [{ week: FRIDAY, cents: 2000 }] });
   const moved = (cents: number, more = {}) => tx(FRIDAY, -cents, { kind: 'transfer', merchant: 'transfer-out', goal: { parts: [{ id: 'pc', cents }], with: 'tfsa' }, ...more });
 
   test('leaves one account, reaches the other, and the goal has it', () => {
@@ -131,7 +131,7 @@ describe('goals next to your pay', () => {
   });
 
   test('putting it away changes nothing, not this week gives it back', () => {
-    const put_ = pay(repeat(), goal({ weekly: 5000, saved: 5000, answered: FRIDAY, puts: [{ week: FRIDAY, cents: 5000, most: 5000 }] }));
+    const put_ = pay(repeat(), goal({ weekly: 5000, saved: 5000, answered: FRIDAY, puts: [{ week: FRIDAY, cents: 5000 }] }));
     expect(put_.week.allowance).toBe(67500);
     const skipped = pay(repeat(), goal({ weekly: 5000, answered: FRIDAY })).week;
     expect(skipped).toMatchObject({ allowance: 72500, next: 67500 });

@@ -9,7 +9,7 @@ export const PASSWORD = 'made-up-password';
 export const TODAY: ISODate = '2030-11-19';
 const START: ISODate = '2030-09-02';
 const FRIDAY: ISODate = '2030-11-15';
-const at = (day: ISODate, hour = 9) => new Date(`${day}T${String(hour).padStart(2, '0')}:00:00`).getTime();
+export const at = (day: ISODate, hour = 9) => new Date(`${day}T${String(hour).padStart(2, '0')}:00:00`).getTime();
 
 /** Three months of someone's money. Every name and amount is invented. */
 export function sample(): Change[] {

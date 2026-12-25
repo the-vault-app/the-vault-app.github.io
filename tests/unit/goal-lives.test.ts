@@ -104,6 +104,11 @@ function live(seed: number, days = 120): string[] {
     const [then, now] = [all(was, today), all(and(data, ...deleteTransaction(data, tx.id)), today)];
     if (then !== now) say(`${today} deleting what was just typed (${what}) left something behind: ${then} became ${now}`);
   };
+  /** There and back again. */
+  const detour = (today: ISODate, what: string, ...ways: ((from: VaultData) => Change[])[]) => {
+    const [then, now] = [data, ways.reduce((from, way) => and(from, ...way(from)), data)].map((one) => all(one, today));
+    if (then !== now) say(`${today} ${what} left something behind: ${then} became ${now}`);
+  };
   const untracked = () => sum([...data.transaction.values()].filter(({ source }) => source === 'adjustment').map((tx) => tx.cents));
   const statement = (place: string, to: ISODate): ParsedStatement => {
     const at = (day: ISODate) => opening[place]! + sum(lines.filter((line) => line.place === place && line.date <= day).map((line) => line.cents));
@@ -143,6 +148,22 @@ function live(seed: number, days = 120): string[] {
       for (const { id } of read.filter((one) => one.place === place)) read.splice(read.findIndex((one) => one.id === id), 1);
       apply(deleteAccount(data, place, { today }), `closed ${place}`);
       continue;
+    }
+    if (next() < 0.12) {
+      // Something you typed, also before a balance that felt it: another price, and the right one again.
+      const typed = lines.filter((one) => one.tx && data.transaction.get(one.tx)?.source === 'quick');
+      const line = typed.length ? pick(typed) : undefined;
+      if (line) for (const price of [Math.trunc(line.cents / 10), line.cents * 2]) detour(today, `${price} instead of ${line.cents} on ${line.place}, ${line.date}, and back`, (d) => editTransaction(d, line.tx!, { cents: price }), (d) => editTransaction(d, line.tx!, { cents: line.cents }));
+      // One move for more than one goal, or to where a goal is kept: less of it, and all of it again.
+      const move = before.txs.find((one) => one.source === 'quick' && one.goal?.with && !one.goal.back && (one.goal.placed || one.goal.parts.length > 1));
+      if (move) for (const part of [2, 10]) detour(today, `${move.cents} / ${part} moved, and back`, (d) => editTransaction(d, move.id, { cents: Math.trunc(move.cents / part) }), (d) => editTransaction(d, move.id, { cents: move.cents }));
+      // Kept somewhere else, and the money didn't move after all. What sat in the bank already is another matter.
+      if (view.holds && !view.toMove && !view.over) {
+        const went = (d: VaultData) => [...d.transaction.values()].findLast((one) => one.goal?.placed)!;
+        const go = (d: VaultData) => placeGoal(d, goal.id, view.inside ? 'tfsa' : undefined, { moved: true }, { today, now: moment.now });
+        detour(today, `${goal.id} kept somewhere else, and not after all`, go, (d) => deleteTransaction(d, went(d).id));
+        detour(today, `${goal.id} kept somewhere else, a third of it, and not after all`, go, (d) => editTransaction(d, went(d).id, { cents: Math.trunc(went(d).cents / 3) || 1 }), (d) => deleteTransaction(d, went(d).id));
+      }
     }
     const extra = next();
     if (extra < 0.05) {
@@ -428,6 +449,19 @@ function live(seed: number, days = 120): string[] {
         const saved = and(data, ...saveReview(review));
         data = and(saved, ...undoImport(review.batch, saved));
         if (shown(summarize(data, today)) !== shown(before)) say(`a statement of ${place} left something behind: ${shown(before)} became ${shown(summarize(data, today))}`);
+        // Said late, or never mind: the same with the statement in between as without it.
+        const isOpen = (one: Line) => one.place === place && one.date > to && one.date !== typedOn[place];
+        const late = lines.find((one) => isOpen(one) && !one.told && !one.type);
+        const typed = lines.find((one) => isOpen(one) && one.tx && data.transaction.get(one.tx)?.source === 'quick');
+        const ways: ((from: VaultData) => Change[])[] = [
+          ...(late ? [(d: VaultData) => quickAdd(d, { cents: -late.cents, accountId: place, date: late.date, categoryId: 'fun' }, moment.now)] : []),
+          ...(typed ? [(d: VaultData) => deleteTransaction(d, typed.tx!), (d: VaultData) => editTransaction(d, typed.tx!, { cents: Math.trunc(typed.cents / 2) })] : []),
+        ];
+        for (const [i, way] of ways.entries()) {
+          const [plain, around] = [data, saved].map((d) => and(d, ...way(d)));
+          const [then, now] = [plain!, and(around!, ...undoImport(around!.import.get(review.batch.id)!, around!))].map((one) => all(one, today));
+          if (then !== now) say(`${today} way ${i} with a statement of ${place} to ${to} in between: ${then} became ${now}`);
+        }
         data = saved;
         read.push({ place, id: review.batch.id, before: readTo[place]! });
         readTo[place] = to;

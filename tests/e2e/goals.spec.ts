@@ -3,7 +3,7 @@ import { addDays } from '../../src/core/dates';
 import { type Change, put } from '../../src/data/model';
 import type { en } from '../../src/i18n/en';
 import { expect, hands, openSample, test } from './app';
-import { goal, sample, TODAY } from './sample';
+import { at, goal, sample, TODAY } from './sample';
 
 const card = (page: Page, text: string) => page.locator('.nudge').filter({ hasText: text });
 const row = (page: Page, name: string) => page.locator('.goal').filter({ hasText: name });
@@ -413,4 +413,61 @@ test('in French, a week without pay', async ({ page }) => {
   await expect(sheet()).toContainText('Ta semaine, avec tes économies');
   await sheet().locator('button.step').click();
   await expect(sheet()).toContainText(/Rien à payer avant le 22\snov\.(?!\.)/);
+});
+
+/** You typed your balance this morning, and this much was missing. */
+const typedToday = (missing: number, cents?: number): Change[] =>
+  sample().flatMap((change): Change[] => {
+    if (change.kind !== 'account' || change.id !== 'chq' || !change.value) return [change];
+    const balanceAt = at(TODAY, 8);
+    const gap = { id: 'gap', accountId: 'chq', date: TODAY, since: change.value.balanceDate, until: TODAY, cents: -missing, kind: 'expense' as const, name: '', merchant: 'adjustment', categoryId: 'other', categoryBy: 'auto' as const, source: 'adjustment' as const, createdAt: balanceAt };
+    return [put('account', { ...change.value, balance: cents ?? change.value.balance, balanceDate: TODAY, balanceAt }), put('transaction', gap)];
+  });
+
+test('bought on the day you typed your balance: it asks which came first', async ({ page }) => {
+  const t = await openSample(page, { records: [...typedToday(35000), goal({ target: 40000, weekly: undefined })] });
+  const { settings, sheet, button, closed, row: line, tab } = hands(page, t);
+  await settings();
+  const before = await line('Scotia chequing').innerText();
+  await toGoals(page, t);
+  await row(page, 'New PC').click();
+  await button(t.goals.bought).click();
+  await page.getByLabel(t.goals.cost).fill('350');
+  await button(t.go.save).click();
+  await expect(sheet()).toContainText(t.bills.inBalance);
+  // Another day: nothing to ask.
+  await page.getByLabel(t.quick.day).fill(addDays(TODAY, -1));
+  await expect(sheet()).not.toContainText(t.bills.inBalance);
+  await page.getByLabel(t.quick.day).fill(TODAY);
+  await button(t.bills.inBalanceYes).click();
+  await expect(sheet()).toContainText('Bought today');
+  await back(page, t);
+  await closed();
+  await tab('activity');
+  await expect(line('New PC')).toContainText('$350.00');
+  await expect(line(t.operations.adjustment)).toHaveCount(0);
+  await settings();
+  expect(await line('Scotia chequing').innerText()).toBe(before);
+});
+
+test('more than there is to put away: only if it was gone already', async ({ page }) => {
+  const t = await openSample(page, { records: [...typedToday(50000, 60000), goal({ weekly: undefined, accountId: 'tfsa' })] });
+  const { sheet, button, said } = hands(page, t);
+  await toGoals(page, t);
+  await row(page, 'New PC').click();
+  await button(t.goals.put).click();
+  const howMuch = sheet().getByLabel(t.goals.howMuch);
+  await howMuch.fill('450');
+  await button(t.goals.movedIt).click();
+  await expect(sheet()).toContainText(t.bills.inBalance);
+  await button(t.bills.inBalanceNo).click();
+  await expect(sheet()).not.toContainText(t.bills.inBalance);
+  await expect(sheet()).toContainText(/Your bills leave \$[\d,.]+/);
+  await expect(button(t.goals.movedIt)).toBeDisabled();
+  await howMuch.fill('');
+  await howMuch.fill('450');
+  await button(t.goals.movedIt).click();
+  await button(t.bills.inBalanceYes).click();
+  await said('$450.00 put away');
+  await expect(sheet()).toContainText('$790.00');
 });

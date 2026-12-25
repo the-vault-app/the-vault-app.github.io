@@ -162,7 +162,10 @@ export function goalCash(unknown: readonly UnknownCash[], accounts: readonly Acc
 /** Cash never goes below zero. Spending more than the wallet held means there was cash the app didn't know about. */
 export function walletState(wallet: Account, txs: readonly Transaction[]): { balance: Cents; unknown: UnknownCash[] } {
   let balance = Math.max(0, wallet.balance);
-  const unknown: UnknownCash[] = [];
+  // Typing what is in your wallet doesn't tell where that money came from.
+  const unknown = txs
+    .filter((tx) => tx.accountId === wallet.id && tx.unseen && !isAfterBalance(wallet, tx))
+    .map((tx): UnknownCash => ({ tx, date: tx.date, cents: tx.unseen!, byGoal: Math.min(tx.unseen!, paidByGoal(tx)) }));
   // It started empty, so what you took out just before is where that money came from.
   const before = balance ? [] : txs.filter((tx) => tx.merchant === 'cash-out' && tx.cents < 0 && tx.accountId !== wallet.id && tx.date <= wallet.balanceDate).map(({ date, cents }) => ({ date, left: -cents }));
   const tookOut = (date: ISODate, cents: Cents): Cents => {
