@@ -4,7 +4,9 @@ import { importKey, open, openBytes, seal, sealBytes } from '../crypto/cipher';
 import { KDF, type KdfSettings, keyFromSecret, keyFromSensor } from '../crypto/kdf';
 import { devicePasskeys, type Passkeys } from '../crypto/passkey';
 import { type SealedRecord, VaultDB } from './db';
+import { todayISO } from '../core/dates';
 import { applyChanges, type Change, emptyData, type Kind, KINDS, newId, type VaultData } from './model';
+import { savingsToGoal } from './upgrade';
 
 export type VaultStatus = 'loading' | 'new' | 'locked' | 'open';
 
@@ -39,6 +41,9 @@ export const waitAfter = (fails: number): number => (fails < FREE_TRIES ? 0 : WA
 
 const KEY_LABEL = 'data key';
 const labelOf = (kind: Kind, id: string) => `${kind}:${id}`;
+
+/** What an older version of the app saved, the way this one keeps it. */
+const upgrade = (data: VaultData, now: number): Change[] => savingsToGoal(data, { today: todayISO(new Date(now)), now });
 
 /**
  * Holds everything, encrypted on disk and decrypted in memory while open.
@@ -165,8 +170,14 @@ export class Vault {
     const changes = await Promise.all(
       rows.map(async (row) => ({ kind: row.kind, id: row.id, value: await open(key, row, labelOf(row.kind, row.id)) }) as Change),
     );
+    const data = applyChanges(emptyData(), changes);
+    const newer = upgrade(data, this.deps.now());
+    if (newer.length) {
+      const { puts } = await this.sealAll(key, newer);
+      await this.write(async () => void (await db.records.bulkPut(puts)));
+    }
     this.key = key;
-    this.set({ status: 'open', data: applyChanges(emptyData(), changes) });
+    this.set({ status: 'open', data: applyChanges(data, newer) });
   }
 
   lock(): void {
@@ -304,10 +315,12 @@ export class Vault {
     return sealBackup({ savedAt: this.deps.now(), records }, password, this.deps.kdf);
   }
 
-  /** Opens and checks a backup without touching anything. Throws a BackupError when it can't. */
+  /** Opens and checks a backup without touching anything, the way this version keeps things. Throws a BackupError when it can't. */
   async readBackup(text: string, password: string): Promise<Backup> {
     const payload = (await openBackup(text, password)) as { savedAt: number; records: Change[] };
-    const changes = payload.records.filter(({ kind, id, value }) => KINDS.includes(kind) && id && value);
+    const old = payload.records.filter(({ kind, id, value }) => KINDS.includes(kind) && id && value);
+    const newer = upgrade(applyChanges(emptyData(), old), this.deps.now());
+    const changes = [...old.filter(({ kind, id }) => !newer.some((change) => change.kind === kind && change.id === id)), ...newer];
     return { changes, count: changes.length, savedAt: payload.savedAt };
   }
 

@@ -1,9 +1,9 @@
 import type { Account, Id, Recurring, Settings, Transaction, VaultData } from '../data/model';
-import { type Accrued, balanceOf, type CardState, followCard, followLoan, isAfterBalance, ownTransfers, walletState } from './balances';
+import { type Accrued, balanceOf, type CardState, followCard, followLoan, goalSides, isAfterBalance, ownTransfers, paidByGoal, walletState } from './balances';
 import { type BudgetStatus, budgetStatus } from './budgets';
 import { addDays, diffDays, type ISODate, maxDate, minDate, weekEndOf, weekStartOf } from './dates';
 import { type DebtPayment, interestFor, minimumOf, payOff, type Payoff, payPart } from './debt';
-import { isOperation } from './merchants';
+import { allWeeks, goalViews, type GoalView, needOf, readyOn } from './goals';
 import { type Cents, sum } from './money';
 import { knownSpans, type Lasts, moneyLasts, type Pace, weeklyPace } from './pace';
 import { type Bill, findPayments, LATE_DAYS, openAccounts, payerIn, paymentBook, waitingIn } from './payments';
@@ -71,6 +71,20 @@ export interface DebtView {
   raised: { due: ISODate; asked: Cents } | null;
 }
 
+/** Where a pay goes, or a week without one. The parts add up to the total. */
+export interface Split {
+  /** How many weeks it's for. */
+  weeks: number;
+  total: Cents;
+  bills: Cents;
+  goals: Cents;
+  you: Cents;
+  /** Left in the account, because this week is lower than usual. */
+  stays: Cents;
+  /** The pay is smaller than the bills. The rest comes from what you have. */
+  short: boolean;
+}
+
 export interface Summary {
   today: ISODate;
   settings: Settings;
@@ -93,12 +107,16 @@ export interface Summary {
   /** The highest rate first. */
   debts: DebtView[];
   suggestions: RepeatSuggestion[];
-  money: { accounts: Cents; newOnCards: Cents; cushion: Cents; available: Cents; tfsa: Cents; owed: Cents };
+  /** The oldest first. */
+  goals: GoalView[];
+  /** `goals` is what they hold in the accounts you spend from. `tfsa` leaves out the ones kept there. */
+  money: { accounts: Cents; newOnCards: Cents; cushion: Cents; goals: Cents; available: Cents; tfsa: Cents; owed: Cents };
   week: WeekPlan;
   /** Last day of the plan. */
   until: ISODate;
   /** Pay doesn't even cover the bills, so the number shares out what you have. */
   payTooLow: boolean;
+  split: Split;
   /** A payday that came with no sign of the money. */
   payday: { date: ISODate; cents: Cents; typedAfter: boolean } | null;
   pace: Pace | null;
@@ -116,6 +134,8 @@ const FAR = 104 * 7;
 const byDue = (a: Bill, b: Bill) => (a.due < b.due ? -1 : a.due > b.due ? 1 : b.cents - a.cents);
 const newestFirst = (a: Transaction, b: Transaction) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt);
 const out = (txs: readonly Transaction[]): Cents => -sum(txs.map((tx) => tx.cents));
+/** The part your goals paid isn't from your week. */
+const withoutGoals = (tx: Transaction): Transaction => (paidByGoal(tx) ? { ...tx, cents: tx.cents + paidByGoal(tx) } : tx);
 
 export function summarize(data: VaultData, today: ISODate): Summary {
   const settings = data.settings.get('settings') ?? freshSettings(today);
@@ -251,7 +271,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       }
     }
   }
-  const all = [...known, ...assumed];
+  const all = [...known, ...goalSides(accounts, txs), ...assumed];
   const matchesOf = new Map(everyRepeat.map(({ id }) => [id, matches.filter((match) => match.repeatId === id)]));
 
   // --- Balances today --------------------------------------------------------
@@ -272,12 +292,18 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   });
   const inAccounts = sum(views.filter(({ account }) => account.spendable).map(({ balance }) => balance));
   const newOnCards = sum(views.map(({ card }) => card?.fresh ?? 0));
+  const goals = goalViews(data.goal.values(), accounts, txs, today, weekStart);
+  // Bought with cash the app didn't know about: the goal's money left one of your accounts, and it doesn't show yet.
+  const unseen = sum([...wallets.values()].flatMap(({ unknown }) => unknown.map(({ byGoal }) => byGoal)));
+  const inGoals = sum(goals.filter(({ inside }) => inside).map(({ holds }) => holds)) + unseen;
+  const inTfsa = sum(goals.filter(({ goal, inside }) => !inside && accountOf.get(goal.accountId!)!.type === 'tfsa').map(({ holds }) => holds));
   const money = {
     accounts: inAccounts,
     newOnCards,
     cushion: settings.cushion,
-    available: inAccounts - newOnCards - settings.cushion,
-    tfsa: sum(views.filter(({ account }) => account.type === 'tfsa').map(({ balance }) => balance)),
+    goals: inGoals,
+    available: inAccounts - newOnCards - settings.cushion - inGoals,
+    tfsa: Math.max(0, sum(views.filter(({ account }) => account.type === 'tfsa').map(({ balance }) => balance)) - inTfsa),
     owed: sum(views.map(({ card }) => card?.owed ?? 0)),
   };
 
@@ -329,10 +355,11 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   };
   const spentBetween = (from: ISODate, to: ISODate) => txs.filter((tx) => tx.date >= from && tx.date <= to && isSpending(tx));
   const thisWeek = spentBetween(weekStart, thisWeekEnd);
-  const spent = Math.max(0, out(thisWeek));
+  const own = txs.map(withoutGoals);
+  const spent = Math.max(0, out(thisWeek.map(withoutGoals)));
   let uncounted = 0;
   for (const { account } of views) {
-    if (account.type === 'cash') uncounted += sum(wallets.get(account.id)!.unknown.filter(({ date }) => date >= weekStart).map(({ cents }) => cents));
+    if (account.type === 'cash') uncounted += sum(wallets.get(account.id)!.unknown.filter(({ date }) => date >= weekStart).map(({ cents, byGoal }) => cents - byGoal));
     if (account.type === 'card') {
       const swallowed = out(thisWeek.filter((tx) => tx.accountId === account.id && !isAfterBalance(account, tx)));
       const freshThen = Math.max(0, -account.balance - (account.carried ?? -account.balance));
@@ -386,6 +413,8 @@ export function summarize(data: VaultData, today: ISODate): Summary {
 
   let cap: Cents | null = null;
   let payTooLow = false;
+  /** What a week of bills costs on average. */
+  let billsAWeek = 0;
   if (pay) {
     const share = (repeat: Recurring): number => {
       const debt = debtFor(repeat);
@@ -394,19 +423,21 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       // A debt that ends within the plan only takes what is left of it.
       return debt.payoff?.ends && debt.payoff.ends <= until ? sum(left.map(({ cents }) => cents)) / PAY_WEEKS : perWeek(left[0]?.cents ?? 0, repeat.cadence);
     };
-    const usual = Math.floor(perWeek(pay.cents, pay.cadence) - sum(repeats.map(share))) - settings.weeklySavings;
+    billsAWeek = sum(repeats.map(share));
+    const usual = Math.floor(perWeek(pay.cents, pay.cadence) - billsAWeek);
     payTooLow = usual <= 0;
     if (!payTooLow) {
       // Going over in one week is paid back over the next four.
       let back = 0;
       for (let ago = 1; ago <= 4; ago++) {
         const from = addDays(weekStart, -7 * ago);
-        if (from >= weekStartOf(settings.modeSince, settings.weekStartsOn)) back += Math.max(0, out(spentBetween(from, addDays(from, 6))) - usual);
+        const put = sum(goals.flatMap(({ goal }) => (goal.puts ?? []).filter(({ week }) => week === from).map(({ cents }) => cents)));
+        if (from >= weekStartOf(settings.modeSince, settings.weekStartsOn)) back += Math.max(0, out(spentBetween(from, addDays(from, 6)).map(withoutGoals)) - (usual - put));
       }
       cap = Math.max(0, usual - Math.ceil(back / 4));
     }
   }
-  const saved = out(known.filter((tx) => tx.date >= weekStart && tx.cents < 0 && tx.kind === 'transfer' && !isOperation(tx.merchant) && accountOf.get(tx.accountId)?.spendable));
+  const needs = goals.map(needOf);
   const week = planWeek({
     today,
     weekStartsOn: settings.weekStartsOn,
@@ -416,17 +447,47 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     bills: toPay,
     pay: coming,
     until,
-    savings: pay && !payTooLow && settings.weeklySavings ? { weekly: settings.weeklySavings, done: saved } : undefined,
+    goals: needs,
+    held: inGoals,
     cap,
   });
+  const shares = allWeeks(needs, weekStart, week.rooms);
+  for (const [i, view] of goals.entries()) {
+    view.week = week.goals.get(view.goal.id) ?? 0;
+    view.wants = allWeeks([needs[i]!], weekStart)[0]!.get(view.goal.id) ?? 0;
+    view.ready = readyOn(needs[i]!, weekStart, shares);
+  }
+  /** What the goals get in each week from this one on, with what is already put away. */
+  const toGoals = shares.map((got, i) => sum([...got.values()]) + (i ? 0 : sum(goals.map(({ put }) => put))));
+  const toPutAway: DatedMoney[] = shares.map((got, i) => ({ date: maxDate(today, addDays(weekStart, 7 * i)), cents: sum([...got.values()]) }));
+
+  const split = ((): Split => {
+    if (!pay) {
+      const weeks = Math.round((diffDays(weekStart, until) + 1) / 7);
+      const bills = Math.ceil(sum(toPay.filter(({ date }) => date <= until).map(({ cents }) => cents)) / weeks);
+      const [toGoal, you] = [toGoals[0]!, week.allowance];
+      return { weeks: 1, total: bills + toGoal + you, bills, goals: toGoal, you, stays: 0, short: false };
+    }
+    const total = pay.cents;
+    const weeks = total / perWeek(total, pay.cadence);
+    const cost = billsAWeek * weeks;
+    const room = Math.max(0, Math.floor(total - cost));
+    const whole = Math.floor(weeks);
+    const toGoal = payTooLow ? 0 : Math.min(room, Math.round(sum(toGoals.slice(0, whole)) + (weeks - whole) * toGoals[whole]!));
+    const you = payTooLow ? 0 : Math.min(room - toGoal, Math.floor(week.allowance + (weeks - 1) * Math.min(week.allowance, week.next ?? Infinity)));
+    // Less than a dollar is only the rounding, and it goes with the bills.
+    const rest = Math.floor(total - cost) - toGoal - you;
+    const stays = payTooLow || rest < 100 ? 0 : rest;
+    return { weeks, total, bills: total - toGoal - you - stays, goals: toGoal, you, stays, short: payTooLow };
+  })();
 
   // --- Learning from history -------------------------------------------------
   const spans = new Map(
     accounts.filter(({ spendable, type }) => spendable || type === 'card').map(({ id }) => [id, knownSpans(id, batches, data.snapshot.values())] as const),
   );
   const walletKnown = (date: ISODate) => [...wallets.keys()].some((id) => spans.get(id)?.some((span) => span.from <= date && date <= span.to));
-  const pace = weeklyPace({ txs, spans, today, counts: (tx) => isSpending(tx) || (tx.merchant === 'cash-out' && tx.cents < 0 && !walletKnown(tx.date)) });
-  const lastsFor = (available: Cents) => (pace ? moneyLasts({ today, available, weekly: pace.weekly, bills: toPay, pay: coming }) : null);
+  const pace = weeklyPace({ txs: own, spans, today, counts: (tx) => isSpending(tx) || (tx.merchant === 'cash-out' && tx.cents < 0 && !walletKnown(tx.date)) });
+  const lastsFor = (available: Cents) => (pace ? moneyLasts({ today, available, weekly: pace.weekly, bills: [...toPay, ...toPutAway], pay: coming }) : null);
 
   const missingSince = (repeat: Recurring): ISODate | null => {
     const payer = payerOf(repeat);
@@ -469,17 +530,19 @@ export function summarize(data: VaultData, today: ISODate): Summary {
       .sort((a, b) => (a.next === b.next ? b.cents - a.cents : (a.next ?? '9') < (b.next ?? '9') ? -1 : 1)),
     debts: debts.filter(({ owed }) => owed > 0).sort((a, b) => (b.account.apr ?? 0) - (a.account.apr ?? 0) || b.owed - a.owed),
     suggestions: findRepeats(txs, [...data.recurring.values()], links),
+    goals,
     money,
     week,
     until,
     payTooLow,
+    split,
     payday,
     pace,
     lasts: lastsFor(money.available),
     lastsWithTfsa: money.tfsa > 0 ? lastsFor(money.available + money.tfsa) : null,
-    budgets: [...data.budget.values()].map((budget) => budgetStatus(budget, all, today, settings.weekStartsOn)),
+    budgets: [...data.budget.values()].map((budget) => budgetStatus(budget, all.map(withoutGoals), today, settings.weekStartsOn)),
     usualMonth: (categoryId) => {
-      const usual = weeklyPace({ txs, spans, today, counts: (tx) => tx.kind === 'expense' && tx.categoryId === categoryId });
+      const usual = weeklyPace({ txs: own, spans, today, counts: (tx) => tx.kind === 'expense' && tx.categoryId === categoryId });
       return usual && Math.round((usual.weekly * 52) / 12);
     },
   };

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { summarize } from '../../src/core/summary';
-import { account, and, batch, FRIDAY, makeTx, repeat, settings, snapshot, tx, world } from '../fixtures/world';
+import { savingsToGoal } from '../../src/data/upgrade';
+import { account, and, batch, FRIDAY, makeTx, repeat, settings, snapshot, tx, world, world as fresh } from '../fixtures/world';
 
 const MONDAY = '2030-11-04';
 const card = (more = {}) => account({ id: 'card', type: 'card', balance: -180000, carried: 180000, spendable: false, order: 1, ...more });
@@ -215,7 +216,12 @@ describe('it adapts by itself', () => {
   });
 });
 
+// "Put away each week" was a setting here until 1.1.0. As a goal it gives the same numbers.
 describe('with pay', () => {
+  const world = (...changes: Parameters<typeof fresh>) => {
+    const data = fresh(...changes);
+    return and(data, ...savingsToGoal(data, { today: MONDAY, now: 1 }));
+  };
   const paid = settings({ mode: 'pay', pay: { cents: 80000, cadence: 'weekly', anchor: FRIDAY, accountId: 'chq' }, weeklySavings: 5000 });
   const pay = (date: string, more = {}) => tx(date, 80000, { incomeType: 'pay', merchant: 'paie', source: 'pay', ...more });
 
@@ -246,7 +252,8 @@ describe('with pay', () => {
   });
 
   test('too much one week is paid back over the next four', () => {
-    const data = world(paid, account({ balance: 900000, balanceDate: '2030-10-31' }), tx(MONDAY, -95000), pay('2030-11-08'));
+    const old = fresh(paid, account({ balance: 900000, balanceDate: '2030-10-31' }), tx(MONDAY, -95000), pay('2030-11-08'));
+    const data = and(old, ...savingsToGoal(old, { today: '2030-11-09', now: 1 }));
     expect(summarize(data, '2030-11-09').week.allowance).toBe(75000 - 20000 / 4);
     expect(summarize(data, '2030-12-07').week.allowance).toBe(75000);
   });

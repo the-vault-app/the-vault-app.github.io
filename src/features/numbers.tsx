@@ -26,7 +26,7 @@ export function WhySheet({ onClose }: { onClose: () => void }) {
   const { limit } = week;
   const off = (cents: number) => money(-cents, { sign: 'always' });
   const bills = summary.bills.filter(({ status, due }) => (status === 'due' || status === 'late') && due <= limit.date);
-  const each = Math.max(0, Math.floor((week.base + limit.pay - limit.bills - limit.savings) / limit.weeks));
+  const each = Math.max(0, Math.floor((week.base + limit.pay - limit.bills - limit.goals) / limit.weeks));
   const carried = sum(summary.accounts.map(({ card }) => card?.carried ?? 0));
   const day = date(limit.date);
 
@@ -61,7 +61,7 @@ export function WhySheet({ onClose }: { onClose: () => void }) {
             ))}
           </ul>
         )}
-        {limit.savings > 0 && <Step label={t.why.savings(day)} value={off(limit.savings)} />}
+        {limit.goals > 0 && <Step label={t.why.savings(day)} value={off(limit.goals)} />}
         <Step strong={!week.capped} label={t.why.split(limit.weeks)} value={money(week.capped ? each : week.allowance)} />
         {week.capped && <Step strong label={t.why.capped} value={money(week.allowance)} />}
         <Step label={t.why.spent} value={off(week.spent)} />

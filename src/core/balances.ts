@@ -1,7 +1,7 @@
 import type { Account, Id, Recurring, Transaction } from '../data/model';
 import { addDays, diffDays, type ISODate, maxDate } from './dates';
 import { interestFor } from './debt';
-import type { Cents } from './money';
+import { type Cents, sum } from './money';
 import { datesNear, hasDates, payerOn } from './repeats';
 import type { DatedMoney } from './weekly';
 
@@ -21,6 +21,21 @@ export function balanceOf(account: Account, txs: Iterable<Transaction>): Cents {
   let balance = account.balance;
   for (const tx of txs) if (tx.accountId === account.id && isAfterBalance(account, tx)) balance += tx.cents;
   return balance;
+}
+
+/** The part of a purchase that a goal paid. */
+export const paidByGoal = ({ goal, cents }: Transaction): Cents => (goal && !goal.with && cents < 0 ? Math.max(0, Math.min(sum(goal.parts.map((part) => part.cents)), -cents)) : 0);
+
+/** Money you moved for a goal is typed once. This is its other side, unless a statement of that account shows it already. */
+export function goalSides(accounts: readonly Account[], txs: readonly Transaction[]): Transaction[] {
+  const taken = new Set<Id>();
+  return txs.flatMap((tx) => {
+    const other = accounts.find(({ id }) => id === tx.goal?.with);
+    if (!other) return [];
+    const real = txs.find((one) => one.accountId === other.id && one.source === 'statement' && one.cents === -tx.cents && !taken.has(one.id) && Math.abs(diffDays(one.date, tx.date)) <= POSTING_DAYS);
+    if (real) taken.add(real.id);
+    return real ? [] : [{ ...tx, id: `${tx.id}:kept`, accountId: other.id, cents: -tx.cents, source: 'quick' as const }];
+  });
 }
 
 export interface CardState {
@@ -110,16 +125,16 @@ export function followLoan(loan: Account, payments: readonly DatedMoney[]): { ow
 }
 
 /** Cash never goes below zero. Spending more than the wallet held means there was cash the app didn't know about. */
-export function walletState(wallet: Account, txs: Iterable<Transaction>): { balance: Cents; unknown: DatedMoney[] } {
+export function walletState(wallet: Account, txs: Iterable<Transaction>): { balance: Cents; unknown: (DatedMoney & { byGoal: Cents })[] } {
   let balance = Math.max(0, wallet.balance);
-  const unknown: DatedMoney[] = [];
+  const unknown: (DatedMoney & { byGoal: Cents })[] = [];
   const later = [...txs]
     .filter((tx) => tx.accountId === wallet.id && isAfterBalance(wallet, tx))
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.createdAt - b.createdAt));
   for (const tx of later) {
     balance += tx.cents;
     if (balance < 0) {
-      unknown.push({ date: tx.date, cents: -balance });
+      unknown.push({ date: tx.date, cents: -balance, byGoal: Math.min(-balance, paidByGoal(tx)) });
       balance = 0;
     }
   }
@@ -145,7 +160,7 @@ function pairUp(outs: readonly Transaction[], ins: readonly Transaction[], days:
 /** Money you moved from one of your banks to the other. The banks call it a withdrawal and a deposit. */
 export function ownTransfers(accounts: readonly Account[], txs: readonly Transaction[]): Set<Id> {
   const banks = new Set(accounts.filter(({ type }) => type === 'chequing' || type === 'savings').map(({ id }) => id));
-  const open = txs.filter((tx) => banks.has(tx.accountId) && tx.categoryBy !== 'you' && tx.source === 'statement');
+  const open = txs.filter((tx) => banks.has(tx.accountId) && (tx.goal?.with || (tx.categoryBy !== 'you' && tx.source === 'statement')));
   const pairs = pairUp(
     open.filter((tx) => tx.cents < 0 && ['interac-out', 'transfer-out', 'withdrawal'].includes(tx.merchant)),
     open.filter((tx) => tx.cents > 0 && ['interac-in', 'transfer-in', 'deposit'].includes(tx.merchant)),

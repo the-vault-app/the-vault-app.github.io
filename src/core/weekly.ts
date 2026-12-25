@@ -1,4 +1,6 @@
+import type { Id } from '../data/model';
 import { addDays, diffDays, type ISODate, maxDate, weekEndOf, weekStartOf } from './dates';
+import { type GoalNeed, shareOut } from './goals';
 import { type Cents, sum } from './money';
 
 export interface DatedMoney {
@@ -22,8 +24,11 @@ export interface WeekInput {
   pay?: readonly DatedMoney[];
   /** The money has to last at least this long. */
   until: ISODate;
-  savings?: { weekly: Cents; done: Cents } | undefined;
-  /** Never allow more than this in a week. */
+  /** Savings goals, the oldest first. They only get what the bills leave. */
+  goals?: readonly GoalNeed[];
+  /** Money the goals already hold. It isn't in `available`. */
+  held?: Cents;
+  /** Never allow more than this in a week, what goes to the goals included. */
   cap?: Cents | null;
 }
 
@@ -33,7 +38,7 @@ export interface Limit {
   weeks: number;
   pay: Cents;
   bills: Cents;
-  savings: Cents;
+  goals: Cents;
 }
 
 export interface WeekPlan {
@@ -53,6 +58,14 @@ export interface WeekPlan {
   capped: boolean;
   /** The first day the known bills can't be covered, even without spending anything more. */
   short: DatedMoney | null;
+  /** What the goals still get this week. */
+  goals: ReadonlyMap<Id, Cents>;
+  /** What the bills leave from each week on, until the end of the plan. */
+  rooms: readonly Cents[];
+  /** What they leave all the way to the end. A goal can't have more. */
+  free: Cents;
+  /** It's the goals that leave nothing to spend. */
+  squeezed: boolean;
 }
 
 const upTo = (items: readonly DatedMoney[], date: ISODate): Cents => sum(items.filter((item) => item.date <= date).map((item) => item.cents));
@@ -61,7 +74,7 @@ const upTo = (items: readonly DatedMoney[], date: ISODate): Cents => sum(items.f
  * The most you can spend every week and still cover every known bill until the target date.
  * Checked on each bill's day, right before each pay and at the end of each week, as if the week's money was already gone.
  */
-export function planWeek({ today, weekStartsOn, available, spent, uncounted = 0, bills, pay = [], until, savings, cap = null }: WeekInput): WeekPlan {
+export function planWeek({ today, weekStartsOn, available, spent, uncounted = 0, bills, pay = [], until, goals = [], held = 0, cap = null }: WeekInput): WeekPlan {
   const start = weekStartOf(today, weekStartsOn);
   const end = addDays(start, 6);
   const last = weekEndOf(maxDate(until, today), weekStartsOn);
@@ -75,15 +88,25 @@ export function planWeek({ today, weekStartsOn, available, spent, uncounted = 0,
   for (const { date } of coming) if (date > today && date <= last) dates.add(addDays(date, -1));
   const days = [...dates].sort();
 
-  const savedBy = (weeks: number): Cents => (savings ? Math.max(0, savings.weekly - savings.done) + (weeks - 1) * savings.weekly : 0);
-  const highest = (money: Cents, skip: number): { most: number; limit: Limit | null } => {
+  const checks = days.map((date) => ({ date, weeks: Math.floor(diffDays(start, date) / 7) + 1, pay: upTo(coming, date), bills: upTo(due, date) }));
+  // What is left on the tightest day from each week on.
+  const rooms = Array.from({ length: checks.at(-1)!.weeks }, () => Infinity);
+  for (const { weeks, pay: came, bills: went } of checks) rooms[weeks - 1] = Math.min(rooms[weeks - 1]!, available + came - went);
+  for (let week = rooms.length - 2; week >= 0; week--) rooms[week] = Math.min(rooms[week]!, rooms[week + 1]!);
+  const shares = shareOut(goals, start, rooms);
+  let given = 0;
+  const givenBy = shares.map((week) => (given += sum([...week.values()])));
+  const already = sum(goals.map(({ put }) => put));
+  const capIn = (week: number): Cents | null => cap === null ? null : cap - sum([...(shares[week]?.values() ?? [])]) - (week ? 0 : already);
+
+  const highest = (money: Cents, skip: number, withGoals = true): { most: number; limit: Limit | null } => {
     let most = Infinity;
     let limit: Limit | null = null;
-    for (const date of days) {
-      const weeks = Math.floor(diffDays(start, date) / 7) + 1;
+    for (const check of checks) {
+      const { weeks } = check;
       if (weeks <= skip) continue;
-      const found = { date, weeks, pay: upTo(coming, date), bills: upTo(due, date), savings: savedBy(weeks) };
-      const each = (money + found.pay - found.bills - found.savings) / (weeks - skip);
+      const found = { ...check, goals: withGoals ? givenBy[weeks - 1]! : 0 };
+      const each = (money + found.pay - found.bills - found.goals) / (weeks - skip);
       if (each < most) {
         most = each;
         limit = found;
@@ -91,12 +114,12 @@ export function planWeek({ today, weekStartsOn, available, spent, uncounted = 0,
     }
     return { most, limit };
   };
-  const capAt = (amount: number): Cents => Math.max(0, Math.floor(cap === null ? amount : Math.min(amount, cap)));
+  const capAt = (amount: number, most: Cents | null): Cents => Math.max(0, Math.floor(most === null ? amount : Math.min(amount, most)));
 
   const base = available + spent - uncounted;
   const now = highest(base, 0);
   const later = highest(available, 1);
-  const allowance = capAt(now.most);
+  const allowance = capAt(now.most, capIn(0));
 
   let short: DatedMoney | null = null;
   for (const date of [...new Set([today, ...days])].sort()) {
@@ -116,9 +139,13 @@ export function planWeek({ today, weekStartsOn, available, spent, uncounted = 0,
     spent,
     safe: Math.max(0, allowance - spent),
     over: Math.max(0, spent - allowance),
-    next: later.limit ? capAt(later.most) : null,
+    next: later.limit ? capAt(later.most, capIn(1)) : null,
     limit: now.limit!,
-    capped: cap !== null && cap < now.most,
+    capped: cap !== null && capIn(0)! < now.most,
     short,
+    goals: shares[0]!,
+    rooms,
+    free: Math.max(0, rooms[0]!),
+    squeezed: allowance === 0 && given + already + held > 0 && capAt(highest(base + held, 0, false).most, cap) > 0,
   };
 }

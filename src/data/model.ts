@@ -68,9 +68,22 @@ export interface Transaction {
   due?: ISODate | undefined;
   /** The part of a card payment that was the monthly one. The rest was for new purchases. */
   planned?: Cents | undefined;
-  /** Adjustments: covers everything untracked after this day, up to `date`. */
+  /** Adjustments: covers everything untracked after this day, up to `date`. Money you moved for a goal: the first day the bank's line can have. */
   since?: ISODate | undefined;
+  goal?: GoalLink | undefined;
   createdAt: number;
+}
+
+/** What a transaction has to do with your savings goals. */
+export interface GoalLink {
+  /** Bought: what the goal pays. Moved: what each goal got, below zero when it came back out. One move can be for several. */
+  parts: readonly { id: Id; cents: Cents }[];
+  /** Moved: the account on the other side, the one the goals are kept in. */
+  with?: Id | undefined;
+  /** Moved back to pay for what you bought. The purchase already took it from the goal. */
+  back?: boolean | undefined;
+  /** Bought: the goal's money was still in this account. */
+  from?: Id | undefined;
 }
 
 export interface Category {
@@ -204,7 +217,7 @@ export interface Settings {
   modeSince: ISODate;
   target: ISODate;
   pay?: Pay | undefined;
-  /** Put away every week while in pay mode. */
+  /** Until 1.1.0: put away every week while in pay mode. It becomes a goal, see `savingsToGoal`. */
   weeklySavings: Cents;
   /** Never counted as spendable. */
   cushion: Cents;
@@ -223,12 +236,24 @@ export interface Settings {
 
 export interface Goal {
   id: Id;
+  /** Empty for the one that was "Put away each week": its name is translated. */
   name: string;
-  target: Cents;
+  icon?: string | undefined;
+  /** The price. Without one it just grows. */
+  target?: Cents | undefined;
+  /** Put in by hand minus taken out. What it holds also counts the transactions that name it. */
   saved: Cents;
+  /** Be full by this day, or this much a week. Never both. */
   by?: ISODate | undefined;
   weekly?: Cents | undefined;
+  /** Kept in this account, one that isn't counted as money to spend. Otherwise it stays in the accounts that are. */
   accountId?: Id | undefined;
+  /** First day of the last week you said yes or no for. */
+  answered?: ISODate | undefined;
+  /** What went in for a week, up to what the goal wanted then. This week and the four before it. */
+  puts?: readonly { week: ISODate; cents: Cents }[] | undefined;
+  /** What it paid for, when that account is gone and its purchases with it. */
+  spent?: Cents | undefined;
   createdAt: number;
 }
 

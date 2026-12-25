@@ -91,8 +91,9 @@ describe('with pay', () => {
 
   test('savings are put away first, and not twice in the same week', () => {
     const base = { available: 10000, pay: pay('2030-11-08', 50000), until: '2030-11-07' };
-    expect(plan({ ...base, savings: { weekly: 4000, done: 0 } }).allowance).toBe(6000);
-    expect(plan({ ...base, savings: { weekly: 4000, done: 4000 } }).allowance).toBe(10000);
+    const goal = { id: 'pc', left: null, weekly: 4000 };
+    expect(plan({ ...base, goals: [{ ...goal, put: 0, answered: false }] }).allowance).toBe(6000);
+    expect(plan({ ...base, goals: [{ ...goal, put: 4000, answered: true }] }).allowance).toBe(10000);
   });
 });
 
