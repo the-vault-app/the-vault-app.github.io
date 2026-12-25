@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { addDays, type ISODate } from '../../src/core/dates';
 import { summarize } from '../../src/core/summary';
-import { buyWithGoal, linkMove, moveMoney, movedBack, putAway } from '../../src/data/goals';
+import { quickAdd } from '../../src/data/actions';
+import { buyWithGoal, linkMove, moveMoney, movedBack, putAway, unlinkGoal } from '../../src/data/goals';
 import { type Change, type Goal, put, type VaultData } from '../../src/data/model';
 import { reviewStatement, saveReview, undoImport } from '../../src/sources/ingest';
 import type { ParsedLine, ParsedStatement } from '../../src/sources/types';
@@ -105,7 +106,7 @@ describe('money you moved for your goals', () => {
   test('a line you linked goes away with its statement: that week is asked again', () => {
     const { data } = read(start, [invest(1, -4500)], { to: day(2) });
     const { found } = see(data, 3);
-    const linked = and(data, ...linkMove(data, found!.tx.id, found!.goals, at(3)));
+    const linked = and(data, ...linkMove(data, found!.tx.id, at(3)));
     expect(see(linked, 3).goals.map(({ week, put, holds }) => [week, put, holds])).toEqual([[0, 2000, 2000], [0, 2500, 2500]]);
     const back = and(linked, ...undoImport([...linked.import.values()][0]!, linked));
     expect(see(back, 3).goals.map(({ week, put, holds }) => [week, put, holds])).toEqual([[2000, 0, 0], [2500, 0, 0]]);
@@ -125,6 +126,24 @@ describe('what a goal paid for', () => {
       const back = and(data, ...undoImport([...data.import.values()][0]!, data));
       expect([...back.transaction.values()]).toEqual([...bought.transaction.values()]);
     }
+  });
+
+  test('linked, or not anymore, after the bank’s line took its place: that stays when the statement goes', () => {
+    const typed = and(ready, ...quickAdd(ready, { cents: 55000, accountId: 'chq', date: day(1), categoryId: 'shopping' }, ++clock));
+    const { data } = read(typed, [shop(1, -56234)], { to: day(4) });
+    const id = [...data.transaction.keys()][0]!;
+    const linked = and(data, ...buyWithGoal(data, 'pc', { txId: id }, at(5)));
+    expect(see(linked, 5).goals[0]).toMatchObject({ holds: 3766, bought: true });
+    const back = and(linked, ...undoImport([...linked.import.values()][0]!, linked));
+    // The typed price again, and the goal still pays all of it.
+    expect(see(back, 5).goals[0]).toMatchObject({ holds: 5000, bought: true });
+    expect(see(back, 5).week.spent).toBe(0);
+
+    const { data: other } = read(bought, [shop(1, -55000)], { to: day(4) });
+    const not = and(other, ...unlinkGoal(other, [...other.transaction.keys()][0]!));
+    const gone = and(not, ...undoImport([...not.import.values()][0]!, not));
+    expect(see(gone, 5).goals[0]).toMatchObject({ holds: 60000, bought: false });
+    expect(see(gone, 5).week.spent).toBe(55000);
   });
 
   test('two purchases that both cost more never take the same money twice', () => {

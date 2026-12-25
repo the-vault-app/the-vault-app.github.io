@@ -3,7 +3,7 @@ import { useApp } from '../app/context';
 import { useLang } from '../app/lang';
 import { accountName, categoryName, goalName, txName } from '../app/names';
 import { addDays, addMonths, diffDays, type ISODate, maxDate, weekStartOf } from '../core/dates';
-import { type GoalView, mayHaveFelt, purchasesFor } from '../core/goals';
+import { comingBack, type GoalView, mayHaveFelt, purchasesFor } from '../core/goals';
 import type { Cents } from '../core/money';
 import { summarize } from '../core/summary';
 import { buyWithGoal, type GoalDraft, moveMoney, movedBack, placeGoal, removeGoal, saveGoal } from '../data/goals';
@@ -67,7 +67,7 @@ function PlanSheet({ view, onClose }: { view: GoalView | undefined; onClose: () 
   const kept = goal ? (view!.inside ? '' : goal.accountId!) : accountId;
   const keepIn = (next: Id) => {
     if (!goal) setAccountId(next);
-    else if (view!.holds) open({ sheet: 'goal-place', id: goal.id, place: next || undefined });
+    else if (view!.holds > (view!.inside ? 0 : view!.here)) open({ sheet: 'goal-place', id: goal.id, place: next || undefined });
     else void act((current) => placeGoal(current, goal.id, next || undefined, { moved: false }, now()), t.goals.done);
   };
   const ready = name.trim() || (goal && !goal.name);
@@ -229,7 +229,7 @@ function BringBack({ view }: { view: GoalView }) {
       {asking ? (
         <InBalance into onPick={back} />
       ) : (
-        <Button kind="glass" onClick={() => (mayHaveFelt(summary) ? setAsking(true) : back(false))}>
+        <Button kind="glass" onClick={() => (comingBack(view, summary)?.mayHaveFelt ? setAsking(true) : back(false))}>
           {t.nudge.goalBackYes}
         </Button>
       )}
@@ -266,7 +266,7 @@ function BoughtSheet({ view, onClose }: { view: GoalView; onClose: () => void })
 }
 
 /** Says first how much goes back, and where. */
-function RemoveGoal({ view: { goal, holds, inside }, place }: { view: GoalView; place: string }) {
+function RemoveGoal({ view: { goal, holds, here }, place }: { view: GoalView; place: string }) {
   const { act } = useApp();
   const { t, money } = useLang();
   const close = useClose();
@@ -284,7 +284,7 @@ function RemoveGoal({ view: { goal, holds, inside }, place }: { view: GoalView; 
   }
   return (
     <div className="stack">
-      <p className="note alert">{inside ? t.goals.removeText(money(holds)) : t.goals.removeAway(money(holds), place)}</p>
+      <p className="note alert">{here === holds ? t.goals.removeText(money(holds)) : t.goals.removeAway(money(holds - here), place)}</p>
       <Button kind="danger" onClick={remove}>
         {t.goals.remove}
       </Button>
@@ -318,14 +318,16 @@ function MoveForm({ view, way }: { view: GoalView; way: 'in' | 'out' }) {
   const [most] = useState(() => (isIn ? summary.week.free : view.holds));
   const [cents, setCents] = useState<Cents | null>(null);
   const [asking, setAsking] = useState(false);
-  const { goal, inside } = view;
+  const { goal, here } = view;
+  // Nothing to move at the bank when it's there already.
+  const stays = view.inside || (!isIn && here > 0 && (cents ?? 0) <= here);
   const tooMuch = !!cents && cents > most;
   const ready = !!cents && cents > 0 && !tooMuch;
   const save = (inBalance: boolean) => {
     if (!ready) return;
     void act((data) => moveMoney(data, goal.id, isIn ? cents : -cents, now(), { inBalance }), isIn ? t.goals.didPut(money(cents)) : t.goals.didTake(money(cents))).then((saved) => saved && close());
   };
-  const next = () => (!inside && mayHaveFelt(summary) ? ready && setAsking(true) : save(false));
+  const next = () => (!stays && mayHaveFelt(summary) ? ready && setAsking(true) : save(false));
   return (
     <form
       className="stack"
@@ -334,7 +336,7 @@ function MoveForm({ view, way }: { view: GoalView; way: 'in' | 'out' }) {
         next();
       }}
     >
-      {!inside && <p className="mute">{isIn ? t.goals.moveThere(place(goal.accountId)) : t.goals.moveBack(place(goal.accountId))}</p>}
+      {!stays && <p className="mute">{isIn ? t.goals.moveThere(place(goal.accountId)) : t.goals.moveBack(place(goal.accountId))}</p>}
       <Fields>
         <MoneyField
           label={t.goals.howMuch}
@@ -349,7 +351,7 @@ function MoveForm({ view, way }: { view: GoalView; way: 'in' | 'out' }) {
         <InBalance into={!isIn} disabled={!ready} onPick={save} />
       ) : (
         <Button type="submit" disabled={!ready}>
-          {inside ? (isIn ? t.goals.put : t.goals.take) : t.goals.movedIt}
+          {stays ? (isIn ? t.goals.put : t.goals.take) : t.goals.movedIt}
         </Button>
       )}
     </form>
@@ -372,7 +374,7 @@ function PlaceForm({ view, place }: { view: GoalView; place: Id | undefined }) {
   const { summary, act, now } = useApp();
   const { t, money } = useLang();
   const close = useClose();
-  const [holds] = useState(view.holds);
+  const [holds] = useState(view.inside ? view.holds : view.holds - view.here);
   const [asking, setAsking] = useState(false);
   const save = (moved: boolean, inBalance = false) => void act((data) => placeGoal(data, view.goal.id, place, { moved, inBalance }, now()), t.goals.done).then((saved) => saved && close());
   // Between two other accounts, your bank only passes it on.

@@ -75,6 +75,10 @@ export interface GoalView {
   left: Cents | null;
   /** Its money sits in the accounts you spend from. Otherwise in the one it's kept in. */
   inside: boolean;
+  /** The part of what it holds that sits there: all of it, or what came back to your bank for a purchase it didn't pay after all. */
+  here: Cents;
+  /** Everything that came back to your bank and wasn't needed there. */
+  over: Cents;
   /** You bought it. It has nothing left to save for. */
   bought: boolean;
   /** Its date passed before it was full. */
@@ -106,17 +110,22 @@ export function goalViews(goals: Iterable<Goal>, accounts: readonly Account[], t
       const saved = goal.saved + sum(moved.filter(({ link }) => !link.back).map(({ cents }) => cents));
       const used = (goal.spent ?? 0) + sum(bought.map(({ cents }) => cents));
       const isBought = !!goal.bought && used > 0;
-      const left = isBought ? 0 : goal.target === undefined ? null : Math.max(0, goal.target - saved);
+      const holds = Math.max(0, saved - used);
+      const left = isBought ? 0 : goal.target === undefined ? null : Math.max(0, goal.target - holds);
       const elsewhere = bought.filter(({ link }) => isElsewhere(link.from));
       const waiting = sum(elsewhere.map(({ cents }) => cents));
-      const back = sum(moved.filter(({ link }) => link.back).map(({ cents }) => cents));
+      const back = sum(moved.filter(({ link }) => link.back).map(({ cents }) => cents)) + (goal.returned ?? 0);
+      const inside = !isElsewhere(goal.accountId);
+      const over = Math.max(0, back - waiting);
       return {
         goal,
-        holds: Math.max(0, saved - used),
+        holds,
         saved,
         used,
         left,
-        inside: !isElsewhere(goal.accountId),
+        inside,
+        here: inside ? holds : Math.min(holds, over),
+        over,
         bought: isBought,
         overdue: !!goal.by && goal.by < today && left !== 0,
         put: sum((goal.puts ?? []).filter(({ week }) => week === weekStart).map(({ cents }) => cents)),
@@ -161,16 +170,28 @@ export function refit(tx: Transaction, cents: Cents, goals: Iterable<Goal>, txs:
 const MOVES = ['transfer-out', 'interac-out', 'withdrawal', 'transfer-in', 'interac-in', 'deposit'];
 export const looksMoved = ({ kind, merchant }: Pick<Transaction, 'kind' | 'merchant'>): boolean => MOVES.includes(merchant) || (kind === 'transfer' && merchant !== 'card-payment' && merchant !== 'cash-out');
 
-/** The bank shows the money for your goals leaving before you said you moved it. */
-export function findMove(goals: readonly GoalView[], txs: readonly Transaction[], isOurs: (tx: Transaction) => boolean): { tx: Transaction; goals: Id[] } | null {
-  const waiting = goals.filter(({ inside, week }) => !inside && week > 0);
-  const places = [...new Set(waiting.map(({ goal }) => goal.accountId))].map((place) => waiting.filter(({ goal }) => goal.accountId === place));
-  for (const group of [...places, ...waiting.map((view) => [view])]) {
-    const total = sum(group.map(({ week }) => week));
-    const tx = txs.find((one) => one.source === 'statement' && !one.goal && one.cents === -total && looksMoved(one) && isOurs(one));
-    if (tx) return { tx, goals: group.map(({ goal }) => goal.id) };
+/** The bank shows the money for your goals leaving before you said you moved it. `gets` is what this week would give them with that money still there. */
+export function findMove(goals: readonly GoalView[], gets: (back: Cents) => ReadonlyMap<Id, Cents>, txs: readonly Transaction[], isOurs: (tx: Transaction) => boolean): { tx: Transaction; parts: { id: Id; cents: Cents }[] } | null {
+  for (const tx of txs) {
+    if (tx.source !== 'statement' || tx.goal || tx.cents >= 0 || !looksMoved(tx) || !isOurs(tx)) continue;
+    const week = gets(-tx.cents);
+    const waiting = goals.filter(({ goal, inside }) => !inside && week.get(goal.id));
+    const places = [...new Set(waiting.map(({ goal }) => goal.accountId))].map((place) => waiting.filter(({ goal }) => goal.accountId === place));
+    const group = [...places, ...waiting.map((view) => [view])].find((some) => sum(some.map(({ goal }) => week.get(goal.id)!)) === -tx.cents);
+    if (group) return { tx, parts: group.map(({ goal: { id } }) => ({ id, cents: week.get(id)! })) };
   }
   return null;
+}
+
+/** Money that has to come back to your bank for what you bought: since when, the bank's own line if it's there, and whether a balance you typed may have felt it. */
+export function comingBack({ goal, toMove }: GoalView, summary: Pick<Summary, 'accounts' | 'settings' | 'txs'>): { since: ISODate; line: Transaction | undefined; mayHaveFelt: boolean } | null {
+  const { accounts, txs } = summary;
+  const since = txs.filter((tx) => tx.goal?.from && tx.goal.parts.some(({ id }) => id === goal.id)).map(({ date }) => date).sort()[0];
+  if (!since || !toMove) return null;
+  const counts = new Set(accounts.filter(({ account }) => account.spendable).map(({ account }) => account.id));
+  const line = txs.find((tx) => tx.source === 'statement' && !tx.goal && tx.cents === toMove && tx.date >= since && tx.incomeType !== 'pay' && looksMoved(tx) && counts.has(tx.accountId));
+  const bank = bankFor(summary);
+  return { since, line, mayHaveFelt: !line && bank?.balanceFrom === 'you' && bank.balanceDate >= since };
 }
 
 /** The bank account money for goals goes out of, and comes back to. */
@@ -184,8 +205,8 @@ export function mayHaveFelt(summary: Pick<Summary, 'accounts' | 'settings' | 'to
 
 /** Which goal could cover what is missing for a bill, and with how much. The fullest one that is in your accounts. */
 export function coverFor({ goals, week }: Pick<Summary, 'goals' | 'week'>): { view: GoalView; cents: Cents } | null {
-  const view = goals.filter(({ inside, holds }) => inside && holds > 0).sort((a, b) => b.holds - a.holds)[0];
-  return week.short && view ? { view, cents: Math.min(view.holds, week.short.cents) } : null;
+  const view = goals.filter(({ here }) => here > 0).sort((a, b) => b.here - a.here)[0];
+  return week.short && view ? { view, cents: Math.min(view.here, week.short.cents) } : null;
 }
 
 /** A purchase older than this was said long ago, or never will be. */

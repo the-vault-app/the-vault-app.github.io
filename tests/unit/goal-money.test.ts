@@ -61,7 +61,7 @@ describe('buying it', () => {
 
   test('the part the goal pays leaves the week alone, the rest is a purchase like any other', () => {
     const before = see(pc);
-    const bought = see(pc, tx(FRIDAY, -65000, { goal: { parts: [{ id: 'pc', cents: 60000 }] } }));
+    const bought = see(goal({ saved: 60000, target: 60000, bought: FRIDAY }), tx(FRIDAY, -65000, { goal: { parts: [{ id: 'pc', cents: 60000 }] } }));
     expect(before.week).toMatchObject({ allowance: 5000, spent: 0 });
     expect(bought.week).toMatchObject({ allowance: 5000, spent: 5000, safe: 0 });
     expect(bought.goals[0]).toMatchObject({ holds: 0, saved: 60000, used: 60000, left: 0 });

@@ -257,6 +257,7 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
         due: quick.due,
         planned: quick.planned,
         createdAt: quick.createdAt,
+        typed: true,
         ...(quick.goal && { goal: relink(priced, quick, tx), since: quick.since }),
       };
       if (quick.goal) priced = applyChanges(priced, [put('transaction', merged)]);
@@ -450,6 +451,14 @@ function factsWithout({ facts, accountBefore }: ImportBatch, account: Account, o
 /** Takes an import back out, even from under newer ones. Everything you typed comes back. */
 export const undoImport = (batch: ImportBatch, data: VaultData): Change[] => evened(data, withoutImport(batch, data));
 
+const goalsOf = (tx: Transaction): string => `${tx.goal?.parts.map(({ id }) => id).join()} ${!!tx.goal?.with}`;
+
+/** What you typed, back in the place of the bank's line. What you said about your goals since then still counts. */
+function stillFor(data: VaultData, typed: Transaction): Transaction {
+  const now = data.transaction.get(typed.id);
+  return !now || goalsOf(now) === goalsOf(typed) ? typed : { ...typed, goal: relink(data, now, typed), since: now.since };
+}
+
 function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
   const batch = data.import.get(id);
   if (!batch) return [];
@@ -484,7 +493,7 @@ function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
     const bill = billAfter && same(other.bill?.before, billAfter) ? { ...other.bill!, before: billBefore } : other.bill;
     changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0, others.filter(({ at }) => at < other.at)), ...(bill && { bill }) }));
   });
-  for (const tx of before.values()) if (data.account.has(tx.accountId)) changes.push(put('transaction', tx));
+  for (const tx of before.values()) if (data.account.has(tx.accountId)) changes.push(put('transaction', stillFor(data, tx)));
 
   for (const date of [addDays(batch.from, -1), batch.to]) {
     const snapshot = data.snapshot.get(`${batch.accountId}:${date}`);

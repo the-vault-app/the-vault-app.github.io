@@ -135,19 +135,30 @@ describe('kept in the TFSA', () => {
     expect(balances(and(later, ...putAway(later, at(SUNDAY), { inBalance: false })), SUNDAY)).toEqual([115500, 54500]);
   });
 
+  test('already out of a balance you typed twice since: it is still found', () => {
+    // Moved on Saturday, typed on Sunday and Monday, said on Tuesday. The older gap, on Friday, was something else.
+    const before = and(kept, ...setBalances(kept, [{ accountId: 'chq', cents: 117000 }], at()));
+    let data = and(before, ...setBalances(before, [{ accountId: 'chq', cents: 112500 }], at(SUNDAY)));
+    data = and(data, ...setBalances(data, [{ accountId: 'chq', cents: 112500 }], at('2030-11-04')));
+    expect(see(data, '2030-11-05').week.spent).toBe(7500);
+    data = and(data, ...putAway(data, at('2030-11-05'), { inBalance: true }));
+    expect(balances(data, '2030-11-05')).toEqual([112500, 54500]);
+    expect(see(data, '2030-11-05').week.spent).toBe(3000);
+  });
+
   test('the bank already shows it: that line is the one', () => {
     const line = tx(addDays(FRIDAY, 1), -4500, { id: 'line', source: 'statement', merchant: 'zed invest', name: 'Zed Invest', kind: 'transfer' });
     const data = and(kept, line);
     const { found } = see(data, SUNDAY);
-    expect(found).toMatchObject({ tx: { id: 'line' }, goals: ['pc', 'trip'] });
-    const linked = and(data, ...linkMove(data, 'line', ['pc', 'trip'], at(SUNDAY)));
+    expect(found).toMatchObject({ tx: { id: 'line' }, parts: [{ id: 'pc', cents: 2000 }, { id: 'trip', cents: 2500 }] });
+    const linked = and(data, ...linkMove(data, 'line', at(SUNDAY)));
     expect(see(linked, SUNDAY).goals.map(({ holds, week, put, answered }) => [holds, week, put, answered])).toEqual([[2000, 0, 2000, true], [2500, 0, 2500, true], [0, 1000, 0, false]]);
     expect(balances(linked, SUNDAY)).toEqual([115500, 54500]);
     expect(see(linked, SUNDAY).found).toBeNull();
     // One goal at a time.
     const alone = and(kept, tx(FRIDAY, -2500, { id: 'one', source: 'statement', merchant: 'interac-out', kind: 'expense' }));
-    expect(see(alone, SUNDAY).found).toMatchObject({ goals: ['trip'] });
-    expect(and(alone, ...linkMove(alone, 'one', ['trip'], at(SUNDAY))).transaction.get('one')).toMatchObject({ kind: 'transfer' });
+    expect(see(alone, SUNDAY).found).toMatchObject({ parts: [{ id: 'trip' }] });
+    expect(and(alone, ...linkMove(alone, 'one', at(SUNDAY))).transaction.get('one')).toMatchObject({ kind: 'transfer' });
     // A purchase of the same price isn't a move, and neither is one from last week.
     expect(see(and(kept, tx(FRIDAY, -2500, { source: 'statement' })), SUNDAY).found).toBeNull();
     expect(see(and(kept, tx(addDays(FRIDAY, -1), -2500, { source: 'statement', merchant: 'transfer-out', kind: 'transfer' })), SUNDAY).found).toBeNull();
@@ -171,7 +182,7 @@ describe('kept in the TFSA', () => {
 
   test('a line that wasn’t for your goals after all', () => {
     const start = and(kept, tx(FRIDAY, -4500, { id: 'line', source: 'statement', merchant: 'zed invest', kind: 'transfer' }));
-    const linked = and(start, ...linkMove(start, 'line', ['pc', 'trip'], at(SUNDAY)));
+    const linked = and(start, ...linkMove(start, 'line', at(SUNDAY)));
     const back = and(linked, ...unlinkGoal(linked, 'line'));
     expect(back.transaction.get('line')!.goal).toBeUndefined();
     expect(see(back, SUNDAY).goals.map(({ holds, week, answered }) => [holds, week, answered])).toEqual([[0, 2000, false], [0, 2500, false], [0, 1000, false]]);

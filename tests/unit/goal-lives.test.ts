@@ -3,7 +3,7 @@ import { addDays, type ISODate, weekStartOf } from '../../src/core/dates';
 import { bankFor, mayHaveFelt } from '../../src/core/goals';
 import { sum } from '../../src/core/money';
 import { type Summary, summarize } from '../../src/core/summary';
-import { quickAdd, setBalances } from '../../src/data/actions';
+import { deleteAccount, editTransaction, quickAdd, setBalances } from '../../src/data/actions';
 import { buyWithGoal, linkMove, moveMoney, movedBack, placeGoal, putAway, removeGoal, saveGoal, skipWeek, unlinkGoal } from '../../src/data/goals';
 import { type Change, put, type VaultData } from '../../src/data/model';
 import { reviewStatement, saveReview, undoImport } from '../../src/sources/ingest';
@@ -55,6 +55,8 @@ function live(seed: number, days = 120): string[] {
   /** Bought from the bank, while the money for it is still in the TFSA. */
   const behind: Record<string, number> = {};
   let toTfsa = 0;
+  /** Really back in your bank, and you haven't said so yet. */
+  let returning: { id: string; line: Line } | null = null;
   let moved: { date: ISODate; at: number; cents: number; bank: string; line: Line; ids: string[]; week: ISODate } | null = null;
   const book = (place: string, date: ISODate, amount: number, told: boolean, text = 'Boutique Nord Magog QC', type = ''): Line => {
     const line = { place, date, cents: amount, type, text, at: tick(), told };
@@ -73,9 +75,11 @@ function live(seed: number, days = 120): string[] {
     }
     const tfsa = s.accounts.find(({ account: { id } }) => id === 'tfsa')!.balance;
     if (tfsa !== opening.tfsa! + toTfsa) say(`${today} ${what}: the TFSA shows ${tfsa} instead of ${opening.tfsa! + toTfsa}`);
-    for (const { goal: { id }, holds: has, toMove } of s.goals) {
+    for (const { goal: { id }, holds: has, toMove, here, inside } of s.goals) {
+      const stays = inside ? holds[id] : Math.min(holds[id]!, Math.max(0, -(behind[id] ?? 0)));
+      if (here !== stays) say(`${today} ${what}: ${id} has ${here} in the bank instead of ${stays}`);
       if (has !== holds[id]) say(`${today} ${what}: ${id} holds ${has} instead of ${holds[id]}`);
-      if (toMove !== (behind[id] ?? 0)) say(`${today} ${what}: ${id} has ${toMove} to bring back instead of ${behind[id] ?? 0}`);
+      if (toMove !== Math.max(0, behind[id] ?? 0)) say(`${today} ${what}: ${id} has ${toMove} to bring back instead of ${behind[id] ?? 0}`);
     }
     return s;
   };
@@ -134,9 +138,12 @@ function live(seed: number, days = 120): string[] {
       const after = (() => {
         const changes = moveMoney(data, goal.id, isIn ? amount : -amount, moment);
         holds[goal.id]! += isIn ? real : -real;
-        if (!view.inside && real) {
-          book(bank, today, isIn ? -real : real, true, 'WEALTHSIMPLE', 'Virement');
-          toTfsa += isIn ? real : -real;
+        // What is in the bank already doesn't come from the TFSA.
+        const here = isIn || view.inside ? 0 : Math.min(real, view.here);
+        if (here) behind[goal.id]! += here;
+        if (!view.inside && real > here) {
+          book(bank, today, isIn ? -real : real - here, true, 'WEALTHSIMPLE', 'Virement');
+          toTfsa += isIn ? real : here - real;
         }
         return apply(changes, `${isIn ? 'in' : 'out of'} ${goal.id} ${real}`);
       })();
@@ -157,14 +164,13 @@ function live(seed: number, days = 120): string[] {
       if (before.found) {
         // The bank's line came first.
         if (moved && before.found.tx.date === moved.date && before.found.tx.cents === -moved.cents) {
-          const ids = before.found.goals;
-          for (const one of asked.filter(({ goal: { id } }) => ids.includes(id))) holds[one.goal.id]! += one.week;
+          for (const { id, cents: got } of before.found.parts) holds[id]! += got;
           toTfsa += moved.cents;
           moved = null;
-          const after = apply(linkMove(data, before.found.tx.id, ids, moment), 'yes, that line was for them');
+          const after = apply(linkMove(data, before.found.tx.id, moment), 'yes, that line was for them');
           if (after.money.available !== available) say('saying what a line was for moved money');
         }
-      } else if (asked.length && (!there.length || (moved && moved.bank === bank && !isKnownByStatement(moved.line)))) {
+      } else if (asked.length && (!there.length || (moved && moved.cents === sum(there.map(({ week: gets }) => gets)) && moved.bank === bank && !isKnownByStatement(moved.line)))) {
         const inBalance = there.length > 0 && mayHaveFelt(before) && (typedAt[bank] ?? 0) > moved!.at;
         const lost = untracked();
         for (const one of asked) holds[one.goal.id]! += one.week;
@@ -176,7 +182,8 @@ function live(seed: number, days = 120): string[] {
         if (there.length) moved = null;
         // What was missing from the balance you typed has a name now.
         const unnamed = untracked();
-        if (inBalance && unnamed - lost !== sum(there.map(({ week: gets }) => gets))) say(`what moved is still "not tracked" too: ${lost} became ${unnamed}`);
+        // Unless something else you haven't said yet came in and hides a part of it.
+        if (inBalance && !returning && unnamed - lost !== sum(there.map(({ week: gets }) => gets))) say(`what moved is still "not tracked" too: ${lost} became ${unnamed}`);
         if (!inBalance && after.week.safe !== before.week.safe) say(`putting it away changed the week from ${before.week.safe} to ${after.week.safe}`);
         if (after.goals.some(({ week: gets }) => gets > 0)) say('it still asks after a yes');
       }
@@ -187,7 +194,7 @@ function live(seed: number, days = 120): string[] {
         moved = null;
       }
     } else if (roll < 0.7) {
-      if (view.holds > 0 && !view.bought) {
+      if (view.holds > 0 && !view.bought && returning?.id !== goal.id) {
         const price = cents(20000, 60000);
         const place = pick(['chq', 'bmo', 'card']);
         const paid = Math.min(view.holds, price);
@@ -203,11 +210,30 @@ function live(seed: number, days = 120): string[] {
           const tx = [...data.transaction.values()].find((one) => one.cents === -price && !one.goal)!;
           after = apply(buyWithGoal(data, goal.id, { txId: tx.id }, moment), `bought ${goal.id} for ${price} on ${place}, linked`);
         }
-        if (after.money.available !== available - price + (isFar ? 0 : paid)) say(`buying for ${price} with ${paid} from the goal took ${available - after.money.available}`);
+        // What came back before and wasn't needed is there for this one.
+        const left = isFar ? Math.min(holds[goal.id]!, Math.max(0, -behind[goal.id]!)) : holds[goal.id]!;
+        if (after.money.available !== available - price + view.here - left) say(`buying for ${price} with ${paid} from the goal took ${available - after.money.available}`);
       }
     } else if (roll < 0.74) {
-      const back = before.goals.find(({ toMove }) => toMove > 0);
-      if (back) {
+      const back = before.goals.find(({ goal: { id }, toMove }) => toMove > 0 && (!returning || returning.id === id));
+      if (back && !returning && next() < 0.5) {
+        // Really there again, but you only say so later.
+        steps.push(`${today} really back ${back.toMove}`);
+        returning = { id: back.goal.id, line: book(bank, today, back.toMove, false, 'WEALTHSIMPLE', 'Virement') };
+      } else if (back && returning) {
+        const { line } = returning;
+        const isRead = isKnownByStatement(line);
+        const inBalance = !isRead && (typedAt[bank] ?? 0) > line.at;
+        if (isRead || line.place === bank) {
+          returning = null;
+          line.told = true;
+          toTfsa -= back.toMove;
+          behind[back.goal.id] = 0;
+          const after = apply(movedBack(data, back.goal.id, moment, { inBalance }), `said ${back.toMove} is back${isRead ? ', the bank shows it' : inBalance ? ', in the balance' : ''}`);
+          const more = isRead || inBalance ? 0 : back.toMove;
+          if (after.money.available !== available + more) say(`saying ${back.toMove} is back gave ${after.money.available - available}`);
+        }
+      } else if (back) {
         book(bank, today, back.toMove, true, 'WEALTHSIMPLE', 'Virement');
         toTfsa -= back.toMove;
         behind[back.goal.id] = 0;
@@ -218,19 +244,35 @@ function live(seed: number, days = 120): string[] {
       const tx = before.txs.find((one) => one.goal && !one.goal.with);
       const [part] = tx?.goal?.parts ?? [];
       const owner = before.goals.find(({ goal: { id } }) => id === part?.id);
-      if (tx && part && owner && !owner.toMove && !tx.goal!.from) {
+      if (tx && part && owner && !returning) {
         holds[part.id]! += part.cents;
-        apply(unlinkGoal(data, tx.id), `the purchase wasn't for ${part.id}`);
+        if (tx.goal!.from) behind[part.id]! -= part.cents;
+        const after = apply(unlinkGoal(data, tx.id), `the purchase wasn't for ${part.id}`);
+        // The money that came back is the goal's again.
+        const reserved = after.goals.find(({ goal: { id } }) => id === part.id)!.here - owner.here;
+        if (after.money.available !== available - reserved) say(`the goal got ${reserved} back and the week ${after.money.available - available}`);
       }
     } else if (roll < 0.79) {
       if (!view.toMove && !(moved && moved.ids.includes(goal.id))) {
         const place = view.inside ? 'tfsa' : undefined;
-        if (view.holds) {
-          book(bank, today, view.inside ? -view.holds : view.holds, true, 'WEALTHSIMPLE', 'Virement');
-          toTfsa += view.inside ? view.holds : -view.holds;
+        const real = view.inside ? -view.holds : view.holds - view.here;
+        if (real) {
+          book(bank, today, real, true, 'WEALTHSIMPLE', 'Virement');
+          toTfsa -= real;
         }
+        behind[goal.id] = 0;
         const after = apply(placeGoal(data, goal.id, place, { moved: true }, moment), `keep ${goal.id} in ${place ?? 'the bank'}`);
         if (after.money.available !== available) say('moving a goal changed what is left');
+      }
+    } else if (roll < 0.81) {
+      // A typing mistake, fixed right after.
+      const tx = before.txs.find((one) => one.source === 'quick' && one.goal?.with && !one.goal.back && one.goal.parts.length === 1 && Math.abs(one.cents) > 200);
+      if (tx) {
+        const typo = and(data, ...editTransaction(data, tx.id, { cents: Math.trunc(tx.cents / 10) }));
+        if (summarize(typo, today).goals.some(({ holds: has }) => has < 0)) say('a typing mistake left a goal in debt');
+        data = and(typo, ...editTransaction(typo, tx.id, { cents: tx.cents }));
+        steps.push(`${today} typed ${tx.cents} wrong, and fixed it`);
+        if (shown(summarize(data, today)) !== shown(before)) say(`fixing a typing mistake left something behind: ${shown(before)} became ${shown(summarize(data, today))}`);
       }
     } else if (roll < 0.87) {
       const places = ['chq', 'bmo', 'card'].filter((place) => (isWaiting && place === moved!.bank) || next() < 0.6);
@@ -275,13 +317,20 @@ function live(seed: number, days = 120): string[] {
     readTo[place] = to;
     check(to, `at the end, with ${place}`);
   }
+  // Closing an account changes nothing for the goals, or for the TFSA.
+  for (const place of wrong.length ? [] : ['chq', 'bmo', 'card']) {
+    const day = addDays(end, -1);
+    const of = (s: Summary) => JSON.stringify([s.goals.map(({ holds: has, toMove, here }) => [has, toMove, here]), s.accounts.find(({ account: { id } }) => id === 'tfsa')!.balance]);
+    const [was, is] = [data, and(data, ...deleteAccount(data, place))].map((one) => of(summarize(one, day)));
+    if (was !== is) say(`closing ${place} changed the goals: ${was} became ${is}`);
+  }
   for (const id of wrong.length ? [] : Object.keys(holds)) {
     const day = addDays(end, -1);
     const before = summarize(data, day);
-    const { inside } = before.goals.find(({ goal }) => goal.id === id)!;
+    const { here } = before.goals.find(({ goal }) => goal.id === id)!;
     data = and(data, ...removeGoal(data, id));
     const gave = summarize(data, day).money.available - before.money.available;
-    if (gave !== (inside ? holds[id] : 0)) say(`deleting ${id} gave back ${gave} instead of ${inside ? holds[id] : 0}`);
+    if (gave !== here) say(`deleting ${id} gave back ${gave} instead of ${here}`);
   }
   return wrong;
 

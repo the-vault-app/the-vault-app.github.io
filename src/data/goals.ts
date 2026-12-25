@@ -1,5 +1,5 @@
 import { addDays, type ISODate, maxDate, minDate, weekStartOf } from '../core/dates';
-import { bankFor, coverFor, type GoalView } from '../core/goals';
+import { bankFor, comingBack, coverFor, type GoalView } from '../core/goals';
 import { type Cents, sum } from '../core/money';
 import { summarize, type Summary } from '../core/summary';
 import { evened, explain, type Moment, quickAdd, quickCash, type QuickEntry, unmoved } from './actions';
@@ -45,14 +45,14 @@ function counted(goal: Goal, week: ISODate, cents: Cents): Goal {
 }
 
 /** Money that went to where goals are kept, or came back. The bank's own line takes its place later. */
-function transfer(data: VaultData, bank: Account, cents: Cents, goal: GoalLink, week: ISODate, { today, now }: Moment, { inBalance = false }: MoveOptions): Change[] {
+function transfer(data: VaultData, bank: Account, cents: Cents, goal: GoalLink, since: ISODate, { today, now }: Moment, { inBalance = false }: MoveOptions): Change[] {
   const tx: Transaction = {
     id: newId(),
     accountId: bank.id,
     // Not in the balance yet: it has to count on top of it.
     date: inBalance ? minDate(today, bank.balanceDate) : maxDate(today, bank.balanceDate),
     // You can say it days after you did it.
-    since: week,
+    since,
     cents,
     kind: 'transfer',
     name: '',
@@ -103,34 +103,44 @@ export function moveMoney(data: VaultData, id: Id, wanted: Cents, moment: Moment
   const goal = counted(view.goal, week, cents > 0 ? Math.min(cents, Math.max(0, view.wants)) : cents);
   if (view.inside) return [put('goal', { ...goal, saved: goal.saved + cents })];
   const bank = bankFor(summary);
-  return bank ? [put('goal', goal), ...transfer(data, bank, -cents, { parts: [{ id, cents }], with: goal.accountId }, week, moment, options)] : [];
-}
-
-/** The bank already shows the money you moved: that line is the one, so nothing is added. */
-export function linkMove(data: VaultData, txId: Id, ids: readonly Id[], { today }: Pick<Moment, 'today'>): Change[] {
-  const summary = summarize(data, today);
-  const tx = data.transaction.get(txId);
-  const views = summary.goals.filter(({ goal, week, inside }) => ids.includes(goal.id) && week > 0 && !inside);
-  const parts = views.map(({ goal, week }) => ({ id: goal.id, cents: week }));
-  if (!tx || !parts.length || sum(parts.map(({ cents }) => cents)) !== -tx.cents) return [];
-  const week = weekOf(summary);
+  if (!bank) return [];
+  // What is in your bank already doesn't have to be moved first.
+  const here = Math.min(view.here, Math.max(0, -cents));
+  const away = cents + here;
   return [
-    put('transaction', { ...tx, kind: 'transfer', incomeType: undefined, unsure: undefined, categoryBy: 'you', since: week, goal: { parts, with: views[0]!.goal.accountId } }),
-    ...views.map((view) => put('goal', { ...counted(view.goal, week, view.week), answered: week })),
+    put('goal', here ? { ...goal, saved: goal.saved - here, returned: (goal.returned ?? 0) - here } : goal),
+    ...(away ? transfer(data, bank, -away, { parts: [{ id, cents: away }], with: goal.accountId }, week, moment, options) : []),
   ];
 }
 
+/** The bank already shows the money you moved: that line is the one, so nothing is added. */
+export function linkMove(data: VaultData, txId: Id, { today }: Pick<Moment, 'today'>): Change[] {
+  const summary = summarize(data, today);
+  if (summary.found?.tx.id !== txId) return [];
+  const { tx, parts } = summary.found;
+  const week = weekOf(summary);
+  const goals = parts.map(({ id, cents }) => ({ goal: data.goal.get(id)!, cents }));
+  return [
+    put('transaction', { ...moved(tx), since: week, goal: { parts, with: goals[0]!.goal.accountId } }),
+    ...goals.map(({ goal, cents }) => put('goal', { ...counted(goal, week, cents), answered: week })),
+  ];
+}
+
+const moved = (tx: Transaction): Transaction => ({ ...tx, kind: 'transfer', incomeType: undefined, unsure: undefined, categoryBy: 'you' });
+
 /** Keeps a goal somewhere else from now on. What it holds moved with it, or was there all along. */
-export function placeGoal(data: VaultData, id: Id, place: Id | undefined, { moved, ...options }: MoveOptions & { moved: boolean }, moment: Moment): Change[] {
+export function placeGoal(data: VaultData, id: Id, place: Id | undefined, { moved: isMoved, ...options }: MoveOptions & { moved: boolean }, moment: Moment): Change[] {
   const summary = summarize(data, moment.today);
   const view = summary.goals.find(({ goal }) => goal.id === id);
   if (!view || view.goal.accountId === place) return [];
-  const { goal, holds, inside } = view;
+  const { holds, here, inside } = view;
   const bank = bankFor(summary);
-  if (!moved || !holds || !bank) return [put('goal', { ...goal, accountId: place })];
+  // From now on it's all in one place.
+  const goal: Goal = view.over ? { ...view.goal, returned: (view.goal.returned ?? 0) - view.over } : view.goal;
+  if (!isMoved || holds === (inside ? 0 : here) || !bank) return [put('goal', { ...goal, accountId: place })];
   // From one place to the other, by way of your bank.
-  if (!inside && place) return chain(data, (d) => placeGoal(d, id, undefined, { moved, ...options }, moment), (d) => placeGoal(d, id, place, { moved, ...options }, moment));
-  const cents = inside ? holds : -holds;
+  if (!inside && place) return chain(data, (d) => placeGoal(d, id, undefined, { moved: isMoved, ...options }, moment), (d) => placeGoal(d, id, place, { moved: isMoved, ...options }, moment));
+  const cents = inside ? holds : here - holds;
   return [
     put('goal', { ...goal, accountId: place, saved: goal.saved - cents }),
     ...transfer(data, bank, -cents, { parts: [{ id, cents }], with: inside ? place : goal.accountId }, weekOf(summary), moment, options),
@@ -165,13 +175,16 @@ export function unlinkGoal(data: VaultData, txId: Id): Change[] {
   return evened(data, [put('transaction', { ...tx, goal: undefined, since: undefined }), ...unmoved(data, [tx])]);
 }
 
-/** You bought it from your bank, and now the goal's money is there too. */
+/** You bought it from your bank, and now the goal's money is there too. When the bank already shows it, that line is the one. */
 export function movedBack(data: VaultData, id: Id, moment: Moment, options: MoveOptions = {}): Change[] {
   const summary = summarize(data, moment.today);
   const view = summary.goals.find(({ goal }) => goal.id === id);
   const bank = bankFor(summary);
-  if (!view?.toMove || !bank) return [];
-  return transfer(data, bank, view.toMove, { parts: [{ id, cents: view.toMove }], with: view.toMoveFrom, back: true }, weekOf(summary), moment, options);
+  const back = view && comingBack(view, summary);
+  if (!back || !bank) return [];
+  const link: GoalLink = { parts: [{ id, cents: view.toMove }], with: view.toMoveFrom, back: true };
+  if (back.line) return [put('transaction', { ...moved(back.line), goal: link })];
+  return transfer(data, bank, view.toMove, link, back.since, moment, options);
 }
 
 /** A bill can't be covered: takes what is missing out of a goal. */

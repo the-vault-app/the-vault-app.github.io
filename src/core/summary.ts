@@ -112,7 +112,7 @@ export interface Summary {
   /** The oldest first. */
   goals: GoalView[];
   /** A bank line that looks like this week's money for goals kept elsewhere. */
-  found: { tx: Transaction; goals: Id[] } | null;
+  found: { tx: Transaction; parts: { id: Id; cents: Cents }[] } | null;
   /** `goals` is what they hold in the accounts you spend from. `tfsa` leaves out the ones kept there. */
   money: { accounts: Cents; newOnCards: Cents; cushion: Cents; goals: Cents; available: Cents; tfsa: Cents; owed: Cents };
   week: WeekPlan;
@@ -299,8 +299,8 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   const goals = goalViews(data.goal.values(), accounts, txs, today, weekStart);
   // Bought with cash the app didn't know about: the goal's money left one of your accounts, and it doesn't show yet.
   const unseen = sum([...wallets.values()].flatMap(({ unknown }) => unknown.map(({ byGoal }) => byGoal)));
-  const inGoals = sum(goals.filter(({ inside }) => inside).map(({ holds }) => holds)) + unseen;
-  const inTfsa = sum(goals.filter(({ goal, inside }) => !inside && accountOf.get(goal.accountId!)!.type === 'tfsa').map(({ holds }) => holds));
+  const inGoals = sum(goals.map(({ here }) => here)) + unseen;
+  const inTfsa = sum(goals.filter(({ goal, inside }) => !inside && accountOf.get(goal.accountId!)!.type === 'tfsa').map(({ holds, here }) => holds - here));
   const money = {
     accounts: inAccounts,
     newOnCards,
@@ -542,7 +542,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     debts: debts.filter(({ owed }) => owed > 0).sort((a, b) => (b.account.apr ?? 0) - (a.account.apr ?? 0) || b.owed - a.owed),
     suggestions: findRepeats(txs, [...data.recurring.values()], links),
     goals,
-    found: findMove(goals, txs, (tx) => tx.date >= weekStart && !!accountOf.get(tx.accountId)?.spendable && !links.has(tx.id) && !settings.snoozed[`goal:${tx.id}`]),
+    found: findMove(goals, (back) => allWeeks(needs, weekStart, week.rooms.map((room) => room + back))[0]!, txs, (tx) => tx.date >= weekStart && !!accountOf.get(tx.accountId)?.spendable && !links.has(tx.id) && !settings.snoozed[`goal:${tx.id}`]),
     money,
     week,
     until,

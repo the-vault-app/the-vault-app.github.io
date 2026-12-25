@@ -8,13 +8,16 @@ import type { DatedMoney } from './weekly';
 /** A purchase can take this many days to show up at the bank. */
 export const POSTING_DAYS = 5;
 
+/** Cash you spend was taken from a machine at most this long before. */
+const CASH_DAYS = 14;
+
 /** True when a transaction isn't in the account's last known balance yet. */
 export function isAfterBalance(account: Account, tx: Transaction): boolean {
   // Added by hand shortly before the statement ended, and not on it: the bank hasn't posted it yet.
   if (tx.source === 'quick' && account.balanceFrom === 'statement' && tx.date > addDays(account.balanceDate, -POSTING_DAYS)) return true;
   if (tx.date !== account.balanceDate) return tx.date > account.balanceDate;
   // Same day: a statement already holds the whole day. A typed balance holds what was entered before it.
-  return account.balanceFrom === 'you' && tx.source !== 'statement' && tx.createdAt > account.balanceAt;
+  return account.balanceFrom === 'you' && (tx.source !== 'statement' || !!tx.typed) && tx.createdAt > account.balanceAt;
 }
 
 export function balanceOf(account: Account, txs: Iterable<Transaction>): Cents {
@@ -128,16 +131,29 @@ export function followLoan(loan: Account, payments: readonly DatedMoney[]): { ow
 }
 
 /** Cash never goes below zero. Spending more than the wallet held means there was cash the app didn't know about. */
-export function walletState(wallet: Account, txs: Iterable<Transaction>): { balance: Cents; unknown: (DatedMoney & { byGoal: Cents })[] } {
+export function walletState(wallet: Account, txs: readonly Transaction[]): { balance: Cents; unknown: (DatedMoney & { byGoal: Cents })[] } {
   let balance = Math.max(0, wallet.balance);
   const unknown: (DatedMoney & { byGoal: Cents })[] = [];
-  const later = [...txs]
+  // It started empty, so what you took out just before is where that money came from.
+  const before = balance ? [] : txs.filter((tx) => tx.merchant === 'cash-out' && tx.cents < 0 && tx.accountId !== wallet.id && tx.date <= wallet.balanceDate).map(({ date, cents }) => ({ date, left: -cents }));
+  const tookOut = (date: ISODate, cents: Cents): Cents => {
+    let missing = cents;
+    for (const one of before) {
+      if (one.date < addDays(date, -CASH_DAYS)) continue;
+      const part = Math.min(one.left, missing);
+      one.left -= part;
+      missing -= part;
+    }
+    return cents - missing;
+  };
+  const later = txs
     .filter((tx) => tx.accountId === wallet.id && isAfterBalance(wallet, tx))
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.createdAt - b.createdAt));
   for (const tx of later) {
     balance += tx.cents;
     if (balance < 0) {
-      unknown.push({ date: tx.date, cents: -balance, byGoal: Math.min(-balance, paidByGoal(tx)) });
+      const seen = tookOut(tx.date, -balance);
+      unknown.push({ date: tx.date, cents: -balance, byGoal: Math.min(-balance - seen, paidByGoal(tx)) });
       balance = 0;
     }
   }

@@ -117,6 +117,14 @@ describe('quick add', () => {
     const later = run(typed, quickAdd(typed, { cents: 6000, categoryId: 'fun', accountId: 'chq', date: '2030-11-05' }, 6000));
     expect(summarize(later, '2030-11-05')).toMatchObject({ week: { spent: 16000 }, money: { available: 104000 } });
   });
+
+  test('a forgotten purchase is found in a gap that opened last week, also after another balance', () => {
+    const data = world(settings(), account({ balanceDate: '2030-10-28' }));
+    let after = run(data, setBalances(data, [{ accountId: 'chq', cents: 110000 }], at('2030-11-03')));
+    after = run(after, setBalances(after, [{ accountId: 'chq', cents: 110000 }], { today: '2030-11-05', now: 5500 }));
+    after = run(after, quickAdd(after, { cents: 6000, categoryId: 'fun', accountId: 'chq', date: '2030-11-02' }, 6000));
+    expect(all(after).map((t) => t.cents).sort()).toEqual([-4000, -6000]);
+  });
 });
 
 describe('fixing a transaction', () => {

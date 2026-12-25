@@ -1,6 +1,6 @@
 import type { Account, Recurring, Transaction, VaultData } from '../data/model';
 import { addDays, diffDays, type ISODate } from './dates';
-import { coverFor, type GoalView, mayHaveFelt } from './goals';
+import { comingBack, coverFor, type GoalView, mayHaveFelt } from './goals';
 import { type Cents, sum } from './money';
 import { cadenceDays } from './schedule';
 import type { Bill, Summary } from './summary';
@@ -49,10 +49,10 @@ export function nudges(data: VaultData, summary: Summary, now: number): Nudge[] 
   // Not before the money is there, and never next to the question that tells whether it is.
   const waiting = found.some(({ id }) => id === 'payday' || (id === 'check' && !isSnoozed(id)));
   const asked = summary.goals.filter(({ week }) => week > 0);
-  if (summary.found && !waiting) found.push({ id: 'found', tx: summary.found.tx, goals: asked.filter(({ goal }) => summary.found!.goals.includes(goal.id)) });
+  if (summary.found && !waiting) found.push({ id: 'found', tx: summary.found.tx, goals: summary.goals.filter(({ goal }) => summary.found!.parts.some(({ id }) => id === goal.id)) });
   else if (asked.length && !waiting) found.push({ id: 'goals', goals: asked, cents: sum(asked.map((view) => view.week)), unsure: asked.some(({ inside }) => !inside) && mayHaveFelt(summary) });
   const back = summary.goals.find(({ toMove }) => toMove > 0);
-  if (back) found.push({ id: 'goal-back', view: back, unsure: mayHaveFelt(summary) });
+  if (back) found.push({ id: 'goal-back', view: back, unsure: !!comingBack(back, summary)?.mayHaveFelt });
   const overdue = summary.goals.find((view) => view.overdue);
   if (overdue) found.push({ id: 'goal-date', view: overdue });
 

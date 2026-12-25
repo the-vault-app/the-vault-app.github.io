@@ -70,6 +70,10 @@ export interface Transaction {
   planned?: Cents | undefined;
   /** Adjustments: covers everything untracked after this day, up to `date`. Money you moved for a goal: the first day the bank's line can have. */
   since?: ISODate | undefined;
+  /** Adjustments: the day the balance was typed. A gap that opened before this week is dated last week. */
+  until?: ISODate | undefined;
+  /** You typed it, at `createdAt`, before the bank's line took its place. */
+  typed?: true | undefined;
   goal?: GoalLink | undefined;
   createdAt: number;
 }
@@ -256,6 +260,10 @@ export interface Goal {
   bought?: ISODate | undefined;
   /** What it paid for, when that account is gone and its purchases with it. */
   spent?: Cents | undefined;
+  /** Came back to your bank for what it bought, on top of the transactions that say so. Below zero when some of that was taken out. */
+  returned?: Cents | undefined;
+  /** The part of `saved` it paid out before that money was there: you changed how much went in. It goes once the money shows up. */
+  missing?: Cents | undefined;
   createdAt: number;
 }
 

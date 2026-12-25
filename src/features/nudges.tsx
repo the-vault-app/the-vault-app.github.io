@@ -171,7 +171,7 @@ function useLook(nudge: Nudge): Look {
         icon: goalIcon(goals[0]?.goal ?? {}),
         title: goals.length === 1 ? t.nudge.found(cents, goalName(goals[0]!.goal, t)) : t.nudge.foundAll(cents),
         text: t.nudge.foundText(txName(tx, data, t), near(tx.date, today)),
-        buttons: button(t.nudge.foundYes, () => void act((d) => linkMove(d, tx.id, goals.map(({ goal }) => goal.id), now()), t.goals.didPut(cents))),
+        buttons: button(t.nudge.foundYes, () => void act((d) => linkMove(d, tx.id, now()), t.goals.didPut(cents))),
         later: t.nudge.foundNo,
       };
     }
