@@ -3,7 +3,7 @@ import { useApp } from '../app/context';
 import { useLang } from '../app/lang';
 import { accountName, categoryName, goalName, txName } from '../app/names';
 import { addDays, addMonths, diffDays, type ISODate, maxDate, weekStartOf } from '../core/dates';
-import { comingBack, type GoalView, mayHaveFelt, purchasesFor } from '../core/goals';
+import { comingBack, type GoalView, mayHaveFelt, mostIn, purchasesFor } from '../core/goals';
 import type { Cents } from '../core/money';
 import { summarize } from '../core/summary';
 import { buyWithGoal, type GoalDraft, moveMoney, movedBack, placeGoal, removeGoal, saveGoal } from '../data/goals';
@@ -67,7 +67,7 @@ function PlanSheet({ view, onClose }: { view: GoalView | undefined; onClose: () 
   const kept = goal ? (view!.inside ? '' : goal.accountId!) : accountId;
   const keepIn = (next: Id) => {
     if (!goal) setAccountId(next);
-    else if (view!.holds > (view!.inside ? 0 : view!.here)) open({ sheet: 'goal-place', id: goal.id, place: next || undefined });
+    else if (view!.holds > (next || view!.inside ? 0 : view!.here)) open({ sheet: 'goal-place', id: goal.id, place: next || undefined });
     else void act((current) => placeGoal(current, goal.id, next || undefined, { moved: false }, now()), t.goals.done);
   };
   const ready = name.trim() || (goal && !goal.name);
@@ -315,7 +315,7 @@ function MoveForm({ view, way }: { view: GoalView; way: 'in' | 'out' }) {
   const close = useClose();
   const isIn = way === 'in';
   // As it was when the sheet opened: once saved, the limits move.
-  const [most] = useState(() => (isIn ? summary.week.free : view.holds));
+  const [most] = useState(() => (isIn ? mostIn(summary, view) : view.holds));
   const [cents, setCents] = useState<Cents | null>(null);
   const [asking, setAsking] = useState(false);
   const { goal, here } = view;
@@ -327,7 +327,9 @@ function MoveForm({ view, way }: { view: GoalView; way: 'in' | 'out' }) {
     if (!ready) return;
     void act((data) => moveMoney(data, goal.id, isIn ? cents : -cents, now(), { inBalance }), isIn ? t.goals.didPut(money(cents)) : t.goals.didTake(money(cents))).then((saved) => saved && close());
   };
-  const next = () => (!stays && mayHaveFelt(summary) ? ready && setAsking(true) : save(false));
+  // More than there is now: it can only have left before you typed your balance.
+  const isGone = isIn && (cents ?? 0) > summary.week.free;
+  const next = () => (!stays && !isGone && mayHaveFelt(summary) ? ready && setAsking(true) : save(isGone));
   return (
     <form
       className="stack"
@@ -374,12 +376,12 @@ function PlaceForm({ view, place }: { view: GoalView; place: Id | undefined }) {
   const { summary, act, now } = useApp();
   const { t, money } = useLang();
   const close = useClose();
-  const [holds] = useState(view.inside ? view.holds : view.holds - view.here);
+  const [holds] = useState(place || view.inside ? view.holds : view.holds - view.here);
   const [asking, setAsking] = useState(false);
   const save = (moved: boolean, inBalance = false) => void act((data) => placeGoal(data, view.goal.id, place, { moved, inBalance }, now()), t.goals.done).then((saved) => saved && close());
   // Between two other accounts, your bank only passes it on.
-  const felt = mayHaveFelt(summary) && (view.inside || !place);
-  if (asking) return <InBalance into={!view.inside} onPick={(inBalance) => save(true, inBalance)} />;
+  const felt = mayHaveFelt(summary) && (view.inside || !place || view.here > 0);
+  if (asking) return <InBalance into={!place} onPick={(inBalance) => save(true, inBalance)} />;
   return (
     <div className="stack">
       <p>{t.goals.placed(money(holds))}</p>

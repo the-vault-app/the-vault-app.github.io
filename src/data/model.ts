@@ -72,8 +72,10 @@ export interface Transaction {
   since?: ISODate | undefined;
   /** Adjustments: the day the balance was typed. A gap that opened before this week is dated last week. */
   until?: ISODate | undefined;
-  /** You typed it, at `createdAt`, before the bank's line took its place. */
+  /** You typed it at `createdAt`, after that day's balance and before the bank's line took its place. */
   typed?: true | undefined;
+  /** You added it after the balance that had felt it: the "not tracked" money it gave a name to, and how much. */
+  explains?: { gap: Transaction; cents: Cents } | undefined;
   goal?: GoalLink | undefined;
   createdAt: number;
 }
@@ -86,6 +88,12 @@ export interface GoalLink {
   with?: Id | undefined;
   /** Moved back to pay for what you bought. The purchase already took it from the goal. */
   back?: boolean | undefined;
+  /** Moved as your yes for that week. If it didn't happen after all, the week has to be answered again. */
+  yes?: true | undefined;
+  /** Moved because the goal is kept somewhere else now. No week gave it anything. */
+  placed?: true | undefined;
+  /** Bought: this is what it saved for, so nothing more is needed. */
+  done?: true | undefined;
   /** Bought: the goal's money was still in this account. */
   from?: Id | undefined;
 }
@@ -254,8 +262,8 @@ export interface Goal {
   accountId?: Id | undefined;
   /** First day of the last week you said yes or no for. */
   answered?: ISODate | undefined;
-  /** What went in for a week, up to what the goal wanted then. This week and the four before it. */
-  puts?: readonly { week: ISODate; cents: Cents }[] | undefined;
+  /** What went in for a week, up to `most`, what the goal wanted then. This week and the four before it. */
+  puts?: readonly { week: ISODate; cents: Cents; most: Cents }[] | undefined;
   /** The day you bought it. Nothing more is saved for it while that purchase is there. */
   bought?: ISODate | undefined;
   /** What it paid for, when that account is gone and its purchases with it. */

@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'vitest';
 import { addDays, type ISODate } from '../../src/core/dates';
+import { mostIn } from '../../src/core/goals';
 import { nudges } from '../../src/core/nudges';
 import { summarize } from '../../src/core/summary';
-import { deleteAccount, editTransaction, quickAdd, setBalances } from '../../src/data/actions';
-import { buyWithGoal, linkMove, moveMoney, movedBack, putAway, saveGoal, unlinkGoal } from '../../src/data/goals';
+import { deleteAccount, deleteTransaction, editTransaction, quickAdd, setBalances } from '../../src/data/actions';
+import { buyWithGoal, linkMove, moveMoney, movedBack, placeGoal, putAway, saveGoal, skipWeek, unlinkGoal } from '../../src/data/goals';
 import { type Change, type Goal, put, type VaultData } from '../../src/data/model';
-import { reviewStatement, saveReview } from '../../src/sources/ingest';
+import { reviewStatement, saveReview, undoImport } from '../../src/sources/ingest';
 import type { ParsedLine, ParsedStatement } from '../../src/sources/types';
 import { account, and, FRIDAY, settings, world } from '../fixtures/world';
 
@@ -173,4 +174,198 @@ test('setBalances after money came back leaves the goal alone', () => {
   data = and(data, ...movedBack(data, 'pc', at(3), { inBalance: true }));
   expect(balance(data, 'chq', 3)).toBe(100000);
   expect(one(data, 3)).toMatchObject({ holds: 0, toMove: 0 });
+});
+
+// --- The second look ------------------------------------------------------------
+
+const buy = (data: VaultData, cents: number, n: number, on = n) => and(data, ...buyWithGoal(data, 'pc', { cents, accountId: 'chq', date: day(on), categoryId: 'shopping' }, at(n)));
+const gaps = (data: VaultData) => typed(data).filter(({ source }) => source === 'adjustment').map(({ cents }) => cents);
+
+test('the goal pays less of it since the statement: removing the statement doesn’t change that', () => {
+  const start = world(settings(), chq({ balanceDate: day(-1) }), goal({ saved: 10000 }));
+  let data = read(buy(start, 10000, 0), 0, 1, 100000, [shop(0, -10000)]);
+  const { id } = typed(data)[0]!;
+  data = and(data, ...unlinkGoal(data, id));
+  data = and(data, ...moveMoney(data, 'pc', -6000, at(2)));
+  data = and(data, ...buyWithGoal(data, 'pc', { txId: id }, at(2)));
+  expect(one(data, 2)).toMatchObject({ used: 4000, holds: 0 });
+  const back = and(data, ...undoImport([...data.import.values()][0]!, data));
+  expect(one(back, 2)).toMatchObject({ used: 4000, saved: 4000, holds: 0 });
+  expect(see(back, 2).week.spent).toBe(6000);
+});
+
+describe('something you add late explains money that was "not tracked"', () => {
+  const start = world(settings(), chq(), goal({ saved: 10000 }));
+  const gone = and(start, ...setBalances(start, [{ accountId: 'chq', cents: 90000 }], at(3)));
+
+  test('delete it, and that money is not tracked again', () => {
+    expect(see(gone, 3).week.spent).toBe(10000);
+    const late = buy(gone, 10000, 3, 2);
+    expect(gaps(late)).toEqual([]);
+    const tx = typed(late).find(({ source }) => source === 'quick')!;
+    const deleted = and(late, ...deleteTransaction(late, tx.id));
+    expect(gaps(deleted)).toEqual([-10000]);
+    expect(see(deleted, 3).week).toEqual(see(gone, 3).week);
+    // Only a part of it was.
+    const coffee = and(gone, ...quickAdd(gone, { cents: 4000, accountId: 'chq', date: day(2) }, ++clock));
+    expect(gaps(coffee)).toEqual([-6000]);
+    const [added] = typed(coffee).filter(({ source }) => source === 'quick');
+    expect(gaps(and(coffee, ...deleteTransaction(coffee, added!.id)))).toEqual([-10000]);
+  });
+
+  test('correct its amount, and the rest is what is not tracked', () => {
+    const coffee = and(gone, ...quickAdd(gone, { cents: 4000, accountId: 'chq', date: day(2) }, ++clock));
+    const [added] = typed(coffee).filter(({ source }) => source === 'quick');
+    const more = and(coffee, ...editTransaction(coffee, added!.id, { cents: -7000 }));
+    expect(gaps(more)).toEqual([-3000]);
+    expect(see(more, 3).week.spent).toBe(10000);
+    // Bought after that balance: it comes off it, and nothing was explained.
+    const after = and(more, ...editTransaction(more, added!.id, { date: day(4) }));
+    expect(gaps(after)).toEqual([-10000]);
+    expect(balance(after, 'chq', 4)).toBe(83000);
+    // Its category says nothing about when.
+    expect(gaps(and(more, ...editTransaction(more, added!.id, { categoryId: 'fun' })))).toEqual([-3000]);
+  });
+
+  test('a statement for those days came in: then nothing is missing anymore', () => {
+    const coffee = and(gone, ...quickAdd(gone, { cents: 4000, accountId: 'chq', date: day(2) }, ++clock));
+    const full = read(coffee, 1, 3, 100000, [shop(1, -10000)]);
+    const [added] = typed(full).filter(({ source }) => source === 'quick');
+    expect(gaps(and(full, ...deleteTransaction(full, added!.id)))).toEqual([]);
+  });
+});
+
+test('moved to the TFSA and typed after, with nothing left for more: by hand it can still go in', () => {
+  const start = world(settings(), chq({ balance: 10000 }), tfsa(), goal({ weekly: 10000, target: 60000, accountId: 'tfsa' }));
+  const data = and(start, ...setBalances(start, [{ accountId: 'chq', cents: 0 }], at(1)));
+  expect(see(data, 1).week.free).toBe(0);
+  expect(mostIn(see(data, 1), one(data, 1))).toBe(10000);
+  // Not in the balance: then there's nothing to move.
+  expect(moveMoney(data, 'pc', 10000, at(1))).toEqual([]);
+  const put = and(data, ...moveMoney(data, 'pc', 10000, at(1), { inBalance: true }));
+  expect(one(put, 1)).toMatchObject({ holds: 10000, put: 10000, week: 0 });
+  expect([balance(put, 'chq', 1), balance(put, 'tfsa', 1)]).toEqual([0, 60000]);
+  expect(gaps(put)).toEqual([]);
+});
+
+test('kept in another account from now on, while its money is in your bank: that moves too', () => {
+  const start = world(settings(), chq(), tfsa(), account({ id: 'other', type: 'tfsa', bank: 'other', balance: 0, balanceDate: day(0), order: 6 }), goal({ saved: 10000, returned: 10000, accountId: 'tfsa' }));
+  expect(see(start, 1).money).toMatchObject({ available: 90000, goals: 10000 });
+  const data = and(start, ...placeGoal(start, 'pc', 'other', { moved: true }, at(1)));
+  expect(['chq', 'tfsa', 'other'].map((id) => balance(data, id, 1))).toEqual([90000, 50000, 10000]);
+  expect(see(data, 1).money).toMatchObject({ available: 90000, goals: 0 });
+  expect(one(data, 1)).toMatchObject({ holds: 10000, here: 0 });
+});
+
+test('the card you bought it with is gone: its money can still come back', () => {
+  const start = world(settings(), chq(), tfsa(), account({ id: 'card', type: 'card', balance: 0, carried: 0, balanceDate: day(0), order: 2 }), goal({ saved: 10000, target: 10000, accountId: 'tfsa' }));
+  let data = and(start, ...buyWithGoal(start, 'pc', { cents: 10000, accountId: 'card', date: day(1), categoryId: 'shopping' }, at(1)));
+  data = and(data, ...deleteAccount(data, 'card'));
+  expect(one(data, 2)).toMatchObject({ toMove: 10000, toMoveFrom: 'tfsa' });
+  data = and(data, ...movedBack(data, 'pc', at(2)));
+  expect(one(data, 2)).toMatchObject({ holds: 0, toMove: 0 });
+  expect([balance(data, 'chq', 2), balance(data, 'tfsa', 2)]).toEqual([110000, 40000]);
+});
+
+test('typed late, and the bank has it a day later: it was in the balance, and still is', () => {
+  const start = world(settings(), chq(), goal());
+  let data = and(start, ...setBalances(start, [{ accountId: 'chq', cents: 90000 }], at(3)));
+  data = and(data, ...quickAdd(data, { cents: 10000, accountId: 'chq', date: day(2) }, ++clock));
+  expect(balance(data, 'chq', 3)).toBe(90000);
+  expect(balance(read(data, 1, 3, 100000, [shop(3, -10000)]), 'chq', 3)).toBe(90000);
+});
+
+test('two moves in one week, one corrected or deleted: the other one still counts', () => {
+  const start = world(settings(), chq(), tfsa(), goal({ weekly: 10000, target: 60000, accountId: 'tfsa' }));
+  let data = and(start, ...moveMoney(start, 'pc', 4000, at(0)));
+  data = and(data, ...moveMoney(data, 'pc', 6000, at(0)));
+  const second = typed(data).find(({ cents }) => cents === -6000)!;
+  expect(one(and(data, ...editTransaction(data, second.id, { cents: -2000 })), 1)).toMatchObject({ holds: 6000, put: 6000, week: 4000 });
+  expect(one(and(data, ...deleteTransaction(data, second.id)), 1)).toMatchObject({ holds: 4000, put: 4000, week: 6000 });
+  // More than the week asked for doesn't count for it, so taking a part of that back changes nothing.
+  const extra = and(data, ...moveMoney(data, 'pc', 5000, at(1)));
+  const third = typed(extra).find(({ cents }) => cents === -5000)!;
+  expect(one(extra, 1)).toMatchObject({ holds: 15000, put: 10000, week: 0 });
+  expect(one(and(extra, ...deleteTransaction(extra, third.id)), 1)).toMatchObject({ holds: 10000, put: 10000, week: 0 });
+});
+
+test('cash from a machine paid for it: other purchases of that week count as always', () => {
+  const start = world(settings(), chq({ balanceDate: day(-1) }), goal({ saved: 10000 }));
+  let data = read(start, 0, 1, 100000, [line(1, -10000, 'Retrait GAB', 'Magog QC')]);
+  data = and(data, ...buyWithGoal(data, 'pc', { cents: 10000, date: day(2), categoryId: 'shopping' }, at(2)));
+  const before = see(data, 3).week;
+  data = and(data, ...quickAdd(data, { cents: 4000, accountId: 'chq', date: day(3), categoryId: 'food' }, ++clock));
+  expect(see(data, 3).week).toMatchObject({ allowance: before.allowance, spent: 4000, safe: before.safe - 4000 });
+});
+
+test('a statement that ends before money went missing doesn’t explain it', () => {
+  const start = world(settings(), chq({ balanceDate: day(-1) }), goal());
+  const data = and(start, ...setBalances(start, [{ accountId: 'chq', cents: 90000 }], at(3)));
+  expect(gaps(data)).toEqual([-10000]);
+  expect(gaps(read(data, -4, -1, 100000, []))).toEqual([-10000]);
+  // One that shows a part of it leaves the rest.
+  expect(gaps(read(data, 0, 2, 100000, [shop(1, -3000)]))).toEqual([-7000]);
+});
+
+describe('a week counts what its moves say, in their order', () => {
+  const start = world(settings(), chq(), tfsa(), goal({ weekly: 10000, saved: 20000, target: 90000, accountId: 'tfsa' }));
+  const last = (data: VaultData) => typed(data).at(-1)!.id;
+  const without = (data: VaultData, id: string) => one(and(data, ...deleteTransaction(data, id)), 0);
+
+  test('money taken out and put back gives the week nothing', () => {
+    const out = and(start, ...moveMoney(start, 'pc', -6000, at(0)));
+    expect(without(out, last(out))).toMatchObject({ holds: 20000, put: 0, week: 10000 });
+    expect(one(and(out, ...editTransaction(out, last(out), { cents: 1000 })), 0)).toMatchObject({ holds: 19000, put: 0, week: 10000 });
+  });
+
+  test('put in, then a part of it taken out', () => {
+    const data = and(start, ...moveMoney(start, 'pc', 10000, at(0)));
+    const id = last(data);
+    const both = and(data, ...moveMoney(data, 'pc', -3000, at(0)));
+    expect(one(both, 0)).toMatchObject({ holds: 27000, put: 7000 });
+    expect(without(both, typed(both).find(({ cents }) => cents > 0)!.id)).toMatchObject({ holds: 30000, put: 10000 });
+    expect(without(both, id)).toMatchObject({ holds: 17000, put: 0 });
+  });
+
+  test('a goal that only moved to another place got nothing for it', () => {
+    const inside = world(settings(), chq(), tfsa(), goal({ weekly: 10000, saved: 20000, target: 90000 }));
+    let data = and(inside, ...moveMoney(inside, 'pc', 4000, at(0)));
+    data = and(data, ...placeGoal(data, 'pc', 'tfsa', { moved: true }, at(0)));
+    expect(one(data, 0)).toMatchObject({ holds: 24000, put: 4000, week: 6000 });
+    const more = and(data, ...moveMoney(data, 'pc', 2000, at(0)));
+    expect(without(more, typed(more).find(({ cents }) => cents === -2000)!.id)).toMatchObject({ holds: 24000, put: 4000, week: 6000 });
+  });
+});
+
+test('not this week, then something by hand that you delete: it doesn’t ask again', () => {
+  const start = world(settings(), chq(), tfsa(), goal({ weekly: 10000, target: 90000, accountId: 'tfsa' }));
+  const no = and(start, ...skipWeek(start, at(0)));
+  const hand = and(no, ...moveMoney(no, 'pc', 2000, at(0)));
+  expect(one(and(hand, ...deleteTransaction(hand, typed(hand).at(-1)!.id)), 0)).toMatchObject({ holds: 0, week: 0 });
+  // A yes that didn't happen does ask again.
+  const yes = and(start, ...putAway(start, at(0)));
+  expect(one(yes, 0)).toMatchObject({ holds: 10000, week: 0 });
+  expect(one(and(yes, ...deleteTransaction(yes, typed(yes).at(-1)!.id)), 0)).toMatchObject({ holds: 0, week: 10000 });
+});
+
+test('the purchase that finished it is deleted: an older one doesn’t make it bought', () => {
+  const start = world(settings(), chq(), goal({ saved: 30000 }));
+  const first = buy(start, 5000, 0);
+  expect(one(first, 0)).toMatchObject({ bought: false, holds: 25000 });
+  const priced = and(first, ...saveGoal(first, { name: 'PC', target: 60000 }, at(1), 'pc'));
+  const second = buy(priced, 25000, 1);
+  expect(one(second, 1)).toMatchObject({ bought: true, holds: 0 });
+  const tx = typed(second).find(({ cents }) => cents === -25000)!;
+  for (const undone of [and(second, ...deleteTransaction(second, tx.id)), and(second, ...unlinkGoal(second, tx.id))]) expect(one(undone, 1)).toMatchObject({ bought: false, holds: 25000, left: 35000 });
+  // The bank's line, and closing that account, leave it bought.
+  const full = read(second, 0, 2, 100000, [shop(0, -5000), shop(2, -25000)]);
+  expect(one(full, 2)).toMatchObject({ bought: true, holds: 0 });
+  expect(one(and(full, ...deleteAccount(full, 'chq')), 2)).toMatchObject({ bought: true, holds: 0 });
+});
+
+test('a purchase on one card is not a transfer of the same price from another account', () => {
+  const start = world(settings(), chq(), account({ id: 'bmo', bank: 'bmo', balanceDate: day(0), order: 1, last4: '3333' }), goal());
+  const data = and(start, ...quickAdd(start, { cents: 1000, accountId: 'bmo', date: day(1) }, ++clock));
+  const after = read(data, 1, 4, 100000, [line(3, -1000, 'Virement', 'WEALTHSIMPLE')]);
+  expect(balance(after, 'bmo', 4)).toBe(balance(data, 'bmo', 4));
 });

@@ -298,9 +298,33 @@ test('bought from the bank while the money is in your TFSA: it asks to bring it 
   await tab('home');
   const ask = card(page, 'Did you move $340.00 back from your Wealthsimple TFSA?');
   await ask.getByRole('button', { name: t.nudge.goalBackYes }).click();
-  await card(page, t.nudge.paydayIn).getByRole('button', { name: t.nudge.paydayInNo }).click();
+  // The balance was typed before this purchase, so it can't have felt it: nothing more to ask.
+  await expect(card(page, t.nudge.paydayIn)).toHaveCount(0);
   await expect(ask).toHaveCount(0);
   await expect(hands(page, t).weekly).toHaveText('$72');
+});
+
+test('money that came back and wasn’t needed stays the goal’s, without moving it again', async ({ page }) => {
+  const t = await openSample(page, { records: [...sample(), goal({ accountId: 'tfsa', weekly: undefined, returned: 5000 })] });
+  const { sheet, button, closed } = hands(page, t);
+  await toGoals(page, t);
+  await row(page, 'New PC').click();
+  await button(t.goals.remove).click();
+  // $50 is in the bank, the rest is still over there.
+  await expect(sheet()).toContainText('Its $290.00 stays in your Wealthsimple TFSA.');
+  await button(t.go.cancel).last().click();
+  await button(t.goals.take).click();
+  await page.getByLabel(t.goals.howMuch).fill('50');
+  await expect(sheet()).not.toContainText('at your bank too');
+  await sheet().getByRole('button', { name: t.goals.take, exact: true }).click();
+  await expect(page.locator('dialog[open]')).toHaveCount(1);
+  await expect(sheet()).toContainText('$290.00');
+  // The next one has to come from the TFSA.
+  await button(t.goals.take).click();
+  await expect(sheet()).toContainText('at your bank too');
+  await back(page, t);
+  await back(page, t);
+  await closed();
 });
 
 test('a bill the bank can’t cover: a goal can, if you say so', async ({ page }) => {

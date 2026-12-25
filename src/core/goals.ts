@@ -1,5 +1,5 @@
 import type { Account, Goal, GoalLink, Id, Transaction } from '../data/model';
-import { paidByGoal } from './balances';
+import { gapEnd, paidByGoal } from './balances';
 import { addDays, diffDays, type ISODate, weekStartOf } from './dates';
 import { type Cents, sum } from './money';
 import { payerIn } from './payments';
@@ -109,7 +109,8 @@ export function goalViews(goals: Iterable<Goal>, accounts: readonly Account[], t
       const bought = own.filter(({ link }) => !link.with).map(({ link, cents, paid }) => ({ link, cents: Math.min(cents, paid) }));
       const saved = goal.saved + sum(moved.filter(({ link }) => !link.back).map(({ cents }) => cents));
       const used = (goal.spent ?? 0) + sum(bought.map(({ cents }) => cents));
-      const isBought = !!goal.bought && used > 0;
+      // An older one, from before it had a price, doesn't finish it.
+      const isBought = !!goal.bought && (!!goal.spent || (used > 0 && bought.some(({ link }) => link.done)));
       const holds = Math.max(0, saved - used);
       const left = isBought ? 0 : goal.target === undefined ? null : Math.max(0, goal.target - holds);
       const elsewhere = bought.filter(({ link }) => isElsewhere(link.from));
@@ -134,7 +135,8 @@ export function goalViews(goals: Iterable<Goal>, accounts: readonly Account[], t
         wants: 0,
         ready: null,
         toMove: Math.max(0, waiting - back),
-        toMoveFrom: elsewhere.at(-1)?.link.from,
+        // The purchase can be gone, with the card it was on.
+        toMoveFrom: elsewhere.at(-1)?.link.from ?? (waiting > back && !inside ? goal.accountId : undefined),
       };
     });
 }
@@ -160,7 +162,8 @@ export function refit(tx: Transaction, cents: Cents, goals: Iterable<Goal>, txs:
   if (link.with) return { ...link, parts: spread(link.parts, cents) };
   const paid = paidByGoal(tx);
   const [part] = link.parts;
-  if (!part || paid < -tx.cents) return link;
+  if (!part) return link;
+  if (paid < -tx.cents) return part.cents <= -cents ? link : { ...link, parts: [{ id: part.id, cents: -cents }] };
   const goal = [...goals].find(({ id }) => id === part.id);
   const spare = goal ? goalViews([goal], [], [...txs], '', '')[0]!.holds : 0;
   return { ...link, parts: [{ id: part.id, cents: Math.max(0, Math.min(-cents, paid + spare)) }] };
@@ -184,10 +187,10 @@ export function findMove(goals: readonly GoalView[], gets: (back: Cents) => Read
 }
 
 /** Money that has to come back to your bank for what you bought: since when, the bank's own line if it's there, and whether a balance you typed may have felt it. */
-export function comingBack({ goal, toMove }: GoalView, summary: Pick<Summary, 'accounts' | 'settings' | 'txs'>): { since: ISODate; line: Transaction | undefined; mayHaveFelt: boolean } | null {
+export function comingBack({ goal, toMove, toMoveFrom }: GoalView, summary: Pick<Summary, 'accounts' | 'settings' | 'txs' | 'today'>): { since: ISODate; line: Transaction | undefined; mayHaveFelt: boolean } | null {
   const { accounts, txs } = summary;
-  const since = txs.filter((tx) => tx.goal?.from && tx.goal.parts.some(({ id }) => id === goal.id)).map(({ date }) => date).sort()[0];
-  if (!since || !toMove) return null;
+  if (!toMove || !toMoveFrom) return null;
+  const since = txs.filter((tx) => tx.goal?.from && tx.goal.parts.some(({ id }) => id === goal.id)).map(({ date }) => date).sort()[0] ?? goal.bought ?? addDays(summary.today, -BOUGHT_DAYS);
   const counts = new Set(accounts.filter(({ account }) => account.spendable).map(({ account }) => account.id));
   const line = txs.find((tx) => tx.source === 'statement' && !tx.goal && tx.cents === toMove && tx.date >= since && tx.incomeType !== 'pay' && looksMoved(tx) && counts.has(tx.accountId));
   const bank = bankFor(summary);
@@ -201,6 +204,15 @@ export const bankFor = ({ accounts, settings }: Pick<Summary, 'accounts' | 'sett
 export function mayHaveFelt(summary: Pick<Summary, 'accounts' | 'settings' | 'today'>): boolean {
   const bank = bankFor(summary);
   return bank?.balanceFrom === 'you' && bank.balanceDate >= weekStartOf(summary.today, summary.settings.weekStartsOn);
+}
+
+/** The most you can put in by hand: what the bills leave, or what was already gone when you typed your balance this week. */
+export function mostIn(summary: Pick<Summary, 'accounts' | 'settings' | 'today' | 'txs' | 'week'>, { inside }: GoalView): Cents {
+  const { txs, week } = summary;
+  if (inside || !mayHaveFelt(summary)) return week.free;
+  const bank = bankFor(summary)!;
+  const gone = txs.filter((tx) => tx.source === 'adjustment' && tx.accountId === bank.id && tx.kind !== 'transfer' && gapEnd(tx, bank) >= week.start);
+  return Math.max(week.free, ...gone.map(({ cents }) => -cents));
 }
 
 /** Which goal could cover what is missing for a bill, and with how much. The fullest one that is in your accounts. */

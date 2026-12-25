@@ -152,8 +152,8 @@ export function walletState(wallet: Account, txs: readonly Transaction[]): { bal
   for (const tx of later) {
     balance += tx.cents;
     if (balance < 0) {
-      const seen = tookOut(tx.date, -balance);
-      unknown.push({ date: tx.date, cents: -balance, byGoal: Math.min(-balance - seen, paidByGoal(tx)) });
+      const cents = -balance - tookOut(tx.date, -balance);
+      if (cents) unknown.push({ date: tx.date, cents, byGoal: Math.min(cents, paidByGoal(tx)) });
       balance = 0;
     }
   }
@@ -248,6 +248,9 @@ function cardPaidBy(tx: Transaction, cards: readonly Account[], sameBank: readon
   const ranked = sameBank.map((card) => ({ card, at: rank(card) }));
   return ranked.sort((a, b) => a.at[0]! - b.at[0]! || a.at[1]! - b.at[1]! || a.at[2]! - b.at[2]!)[0]!.card;
 }
+
+/** The last day a "not tracked" amount covers. Saved by an older version it doesn't say, but the newest one goes until the balance. */
+export const gapEnd = (gap: Transaction, account: Account): ISODate => gap.until ?? (gap.createdAt === account.balanceAt ? account.balanceDate : gap.date);
 
 /** "Not tracked" money gets smaller as the real transactions behind it show up. Null when nothing is left of it. */
 export function shrinkGap(gap: Transaction, explained: Cents): Transaction | null {

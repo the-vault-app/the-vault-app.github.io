@@ -1,4 +1,4 @@
-import { cardState, POSTING_DAYS, shrinkGap } from '../core/balances';
+import { cardState, gapEnd, isAfterBalance, POSTING_DAYS, shrinkGap } from '../core/balances';
 import { addDays, diffDays, type ISODate } from '../core/dates';
 import { looksMoved } from '../core/goals';
 import { type Identity, identify, isOperation } from '../core/merchants';
@@ -110,7 +110,7 @@ function pairOff(typed: readonly Transaction[], lines: readonly ParsedLine[], fi
   return pairs;
 }
 
-/** Which lines confirm what you typed: first on this account, then on your other ones, in case you picked the wrong card. */
+/** Which lines confirm what you typed: first on this account, then on your other ones, in case you picked the wrong card. A transfer is no purchase you typed somewhere else. */
 function confirmedBy(all: readonly ParsedLine[], account: Account, data: VaultData): Map<ParsedLine, Transaction> {
   const what = new Map(all.map((line) => [line, identify({ ...line, card: account.type === 'card' })]));
   const who = (line: ParsedLine) => what.get(line)!.merchant;
@@ -154,7 +154,7 @@ function confirmedBy(all: readonly ParsedLine[], account: Account, data: VaultDa
 
   const found = pairOff(here, lines, (tx, line) => fits(tx, line, bought.has(line)));
   const left = lines.filter((line) => !found.has(line));
-  return new Map([...proven, ...found, ...pairOff(elsewhere, left, (tx, line) => fits(tx, line, false))]);
+  return new Map([...proven, ...found, ...pairOff(elsewhere, left, (tx, line) => fits(tx, line, false) && (tx.kind !== 'expense' || what.get(line)!.kind !== 'transfer'))]);
 }
 
 /** What you chose for this merchant. Money coming in has its own rule, and what counts as a refund follows the purchases. */
@@ -257,7 +257,7 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
         due: quick.due,
         planned: quick.planned,
         createdAt: quick.createdAt,
-        typed: true,
+        ...(isAfterBalance(account, quick) && { typed: true }),
         ...(quick.goal && { goal: relink(priced, quick, tx), since: quick.since }),
       };
       if (quick.goal) priced = applyChanges(priced, [put('transaction', merged)]);
@@ -288,10 +288,11 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
   const bills = linkRepeats([...mine, ...fresh], [...data.recurring.values()]);
   for (const gap of mine.filter((tx) => tx.source === 'adjustment')) {
     const since = gap.since ?? gap.date;
-    const explained = sum(fresh.filter((tx) => tx.kind === gap.kind && tx.date > since && tx.date <= gap.date && !bills.has(tx.id)).map((tx) => tx.cents));
-    if (!explained && statement.to < gap.date) continue;
+    const until = gapEnd(gap, account);
+    const explained = sum(fresh.filter((tx) => tx.kind === gap.kind && tx.date > since && tx.date <= until && !bills.has(tx.id)).map((tx) => tx.cents));
+    if (!explained && statement.to < until) continue;
     replaced.push(gap);
-    const left = statement.to >= gap.date ? null : shrinkGap(gap, explained);
+    const left = statement.to >= until ? null : shrinkGap(gap, explained);
     changes.push(left ? put('transaction', left) : drop('transaction', gap.id));
   }
 
@@ -451,12 +452,10 @@ function factsWithout({ facts, accountBefore }: ImportBatch, account: Account, o
 /** Takes an import back out, even from under newer ones. Everything you typed comes back. */
 export const undoImport = (batch: ImportBatch, data: VaultData): Change[] => evened(data, withoutImport(batch, data));
 
-const goalsOf = (tx: Transaction): string => `${tx.goal?.parts.map(({ id }) => id).join()} ${!!tx.goal?.with}`;
-
 /** What you typed, back in the place of the bank's line. What you said about your goals since then still counts. */
 function stillFor(data: VaultData, typed: Transaction): Transaction {
   const now = data.transaction.get(typed.id);
-  return !now || goalsOf(now) === goalsOf(typed) ? typed : { ...typed, goal: relink(data, now, typed), since: now.since };
+  return !now || (!now.goal && !typed.goal) ? typed : { ...typed, goal: relink(data, now, typed), since: now.since };
 }
 
 function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
@@ -493,7 +492,14 @@ function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
     const bill = billAfter && same(other.bill?.before, billAfter) ? { ...other.bill!, before: billBefore } : other.bill;
     changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0, others.filter(({ at }) => at < other.at)), ...(bill && { bill }) }));
   });
-  for (const tx of before.values()) if (data.account.has(tx.accountId)) changes.push(put('transaction', stillFor(data, tx)));
+  // Goals pay each purchase after the one before.
+  let priced = data;
+  for (const tx of before.values()) {
+    if (!data.account.has(tx.accountId)) continue;
+    const back = put('transaction', stillFor(priced, tx));
+    priced = applyChanges(priced, [back]);
+    changes.push(back);
+  }
 
   for (const date of [addDays(batch.from, -1), batch.to]) {
     const snapshot = data.snapshot.get(`${batch.accountId}:${date}`);

@@ -27,6 +27,6 @@ export function savingsToGoal(data: VaultData, { today, now }: Moment): Change[]
   const cents = Math.min(weekly, sent.reduce((sum, tx) => sum - tx.cents, 0));
   const first = maxDate(addDays(week, -28), weekStartOf(settings.modeSince, weekStartsOn));
   const before: ISODate[] = [28, 21, 14, 7].map((days) => addDays(week, -days)).filter((date) => date >= first);
-  const puts = [...before.map((date) => ({ week: date, cents: weekly })), { week, cents }];
+  const puts = [...before.map((date) => ({ week: date, cents: weekly, most: weekly })), { week, cents, most: weekly }];
   return [put('goal', { ...goal, weekly, puts, ...(cents === weekly && { answered: week }) }), done];
 }
