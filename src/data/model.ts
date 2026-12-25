@@ -103,7 +103,7 @@ export interface GoalLink {
   /** Moved as your yes for that week. If it didn't happen after all, the week has to be answered again. */
   yes?: true | undefined;
   /** Moved because the goal is kept somewhere else now, so no week gave it anything. How much that was, where it was, and what sat in your bank already. */
-  placed?: { cents: Cents; was?: Id | undefined; over: Cents } | undefined;
+  placed?: { cents: Cents; was?: Id | undefined; by?: Id | undefined; over: Cents } | undefined;
   /** Bought: this is what it saved for, so nothing more is needed. */
   done?: true | undefined;
   /** Bought: the goal's money was still in this account. */
@@ -228,6 +228,8 @@ export interface BalanceSnapshot {
   date: ISODate;
   cents: Cents;
   from: 'you' | 'statement';
+  /** When you typed it. */
+  at?: number | undefined;
 }
 
 export interface Pay {
@@ -294,6 +296,10 @@ export interface Goal {
   spent?: Cents | undefined;
   /** Came back to your bank for what it bought, on top of the transactions that say so. Below zero when some of that was taken out. */
   returned?: Cents | undefined;
+  /** The transaction that moved it to where it's kept now. Nothing when no money had to move. */
+  placedBy?: Id | undefined;
+  /** Bought on an account you closed since: what still has to come back from where its money was. Below zero when it came back to that one. */
+  owing?: readonly { id: Id; cents: Cents }[] | undefined;
   /** The part of `saved` it paid out before that money was there: you changed how much went in. It goes once the money shows up. */
   missing?: Cents | undefined;
   createdAt: number;

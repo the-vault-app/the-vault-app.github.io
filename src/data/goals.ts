@@ -139,15 +139,16 @@ export function placeGoal(data: VaultData, id: Id, place: Id | undefined, { move
   const { holds, here, inside } = view;
   const bank = bankFor(summary);
   // From now on it's all in one place.
-  const stays = put('goal', { ...view.goal, accountId: place, returned: (view.goal.returned ?? 0) - view.over || undefined });
+  const stays = put('goal', { ...view.goal, accountId: place, placedBy: undefined, returned: (view.goal.returned ?? 0) - view.over || undefined });
   if (!isMoved || !holds || !bank) return [stays];
   // From one place to the other, by way of your bank.
   if (!inside && place) return chain(data, (d) => placeGoal(d, id, undefined, { moved: isMoved, ...options }, moment), (d) => placeGoal(d, id, place, { moved: isMoved, ...options }, moment));
   const cents = inside ? holds : here - holds;
   if (!cents) return [stays];
-  const was = view.goal.accountId;
-  const link: GoalLink = { parts: [{ id, cents }], with: inside ? place : was, placed: { cents, was, over: view.over } };
-  return [put('goal', placed(view.goal, link, cents)), ...transfer(data, bank, -cents, link, weekOf(summary), moment, options)];
+  const { accountId: was, placedBy: by } = view.goal;
+  const tx = newId();
+  const link: GoalLink = { parts: [{ id, cents }], with: inside ? place : was, placed: { cents, was, by, over: view.over } };
+  return [put('goal', placed(view.goal, tx, link, cents)), ...transfer(data, bank, -cents, link, weekOf(summary), moment, options, tx)];
 }
 
 export type Bought = { txId: Id } | (Omit<QuickEntry, 'accountId'> & { /** Nothing for cash. */ accountId?: Id | undefined });

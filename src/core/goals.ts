@@ -117,14 +117,15 @@ export function goalViews(goals: Iterable<Goal>, accounts: readonly Account[], t
       const left = isBought ? 0 : goal.target === undefined ? null : Math.max(0, goal.target - holds);
       const elsewhere = bought.filter(({ link }) => isElsewhere(link.from)).sort((a, b) => (a.tx.date < b.tx.date ? -1 : a.tx.date > b.tx.date ? 1 : a.tx.createdAt - b.tx.createdAt));
       const cameBack = moved.filter(({ link }) => link.back);
-      const waiting = sum(elsewhere.map(({ cents }) => cents));
+      const owed = (goal.owing ?? []).filter(({ id }) => isElsewhere(id));
+      const waiting = sum([...owed, ...elsewhere].map(({ cents }) => cents));
       const back = sum(cameBack.map(({ cents }) => cents)) + (goal.returned ?? 0);
       const inside = !isElsewhere(goal.accountId);
       const over = Math.max(0, back - waiting);
       const behind = Math.max(0, waiting - back);
       // Each account owes what was bought with its money. What came back for nothing counts for the oldest.
-      const from = (id: Id) => sum(elsewhere.filter(({ link }) => link.from === id).map(({ cents }) => cents)) - sum(cameBack.filter(({ link }) => link.with === id).map(({ cents }) => cents));
-      const owing = [...new Set(elsewhere.map(({ link }) => link.from!))].map((id) => ({ id, cents: Math.max(0, from(id)) }));
+      const from = (id: Id) => sum([...owed.filter((one) => one.id === id), ...elsewhere.filter(({ link }) => link.from === id)].map(({ cents }) => cents)) - sum(cameBack.filter(({ link }) => link.with === id).map(({ cents }) => cents));
+      const owing = [...new Set([...owed.map(({ id }) => id), ...elsewhere.map(({ link }) => link.from!)])].map((id) => ({ id, cents: Math.max(0, from(id)) }));
       let spare = Math.max(0, sum(owing.map(({ cents }) => cents)) - behind);
       for (const one of owing) {
         const part = Math.min(one.cents, spare);
@@ -193,7 +194,7 @@ export function refit(tx: Transaction, cents: Cents, goals: Iterable<Goal>, txs:
     // It paid all it had.
     const most = (link.first ?? link.parts)[0]!.cents;
     const now = Math.min(most, Math.max(0, -cents));
-    return { ...link, parts: [{ id: part.id, cents: now }], first: now < most ? [{ id: part.id, cents: most }] : undefined };
+    return { ...link, parts: [{ id: part.id, cents: now }], first: -cents <= most ? [{ id: part.id, cents: most }] : undefined };
   }
   const goal = [...goals].find(({ id }) => id === part.id);
   const spare = goal ? goalViews([goal], [], [...txs], '', '')[0]!.holds : 0;

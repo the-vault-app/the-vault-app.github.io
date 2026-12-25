@@ -1,5 +1,5 @@
 import { cardState, gapEnd, isAfterBalance, POSTING_DAYS, shrinkGap } from '../core/balances';
-import { addDays, diffDays, type ISODate } from '../core/dates';
+import { addDays, diffDays, type ISODate, minDate } from '../core/dates';
 import { looksMoved } from '../core/goals';
 import { type Identity, identify, isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
@@ -7,7 +7,7 @@ import { findPayments, LATE_DAYS, openAccounts } from '../core/payments';
 import { changeFrom, hasDates, linkRepeats, provesPayment } from '../core/repeats';
 import { cadenceDays } from '../core/schedule';
 import { fold } from '../core/text';
-import { deleteAccount, evened, relink, unmoved, unnamed } from '../data/actions';
+import { atBank, deleteAccount, evened, relink, unmoved, unnamed } from '../data/actions';
 import {
   type Account,
   applyChanges,
@@ -148,7 +148,7 @@ function confirmedBy(all: readonly ParsedLine[], account: Account, data: VaultDa
     const late = diffDays(tx.date, line.date);
     if (tx.source === 'pay') return Math.abs(late) <= 3 && closePrice(tx, line);
     // Money you moved for a goal, on any day of the week you said it.
-    if (tx.goal?.with) return line.date >= (tx.since ?? tx.date) && late <= POSTING_DAYS && samePrice(tx, line) && looksMoved(what.get(line)!);
+    if (tx.goal?.with) return line.date >= minDate(tx.since ?? tx.date, tx.date) && late <= POSTING_DAYS && samePrice(tx, line) && looksMoved(what.get(line)!);
     // The bank shows a purchase from a day before you typed it to five days after.
     return late >= -1 && late <= POSTING_DAYS && (samePrice(tx, line) || (close && tx.kind === 'expense' && closePrice(tx, line)));
   };
@@ -220,7 +220,6 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
 
   const confirmed = confirmedBy(statement.lines.filter((line) => !known.has(line)), account, data);
   const replaced: Transaction[] = [];
-  const gaps: Explained[] = [];
   const fresh: Transaction[] = [];
   const lines = statement.lines.map((line): LineReview => {
     const here = known.get(line);
@@ -293,18 +292,30 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
   // "Not tracked" money is explained, partly or fully, by the lines that just came in.
   // Confirmed bills don't count here: they were already expected when you typed that balance.
   const bills = linkRepeats([...mine, ...fresh], [...data.recurring.values()]);
-  for (const gap of mine.filter((tx) => tx.source === 'adjustment')) {
+  // What you typed was expected too, but at your price and on the account you said.
+  let open = data;
+  for (const { tx, status } of lines) {
+    const typed = status === 'matched' && data.transaction.get(tx.id);
+    if (!typed) continue;
+    const more = atBank(open, typed, tx);
+    open = applyChanges(open, more);
+    changes.push(...more);
+  }
+  const untracked = (of: VaultData) => [...of.transaction.values()].filter((tx) => tx.source === 'adjustment');
+  for (const gap of untracked(open).filter((tx) => tx.accountId === account.id)) {
     const since = gap.since ?? gap.date;
     const until = gapEnd(gap, account);
     const explained = sum(fresh.filter((tx) => tx.kind === gap.kind && tx.date > since && tx.date <= until && !bills.has(tx.id)).map((tx) => tx.cents));
     if (!explained && statement.to < until) continue;
     const left = statement.to >= until ? null : shrinkGap(gap, explained);
-    gaps.push({ gap, cents: gap.cents - (left?.cents ?? 0) });
     changes.push(left ? put('transaction', left) : drop('transaction', gap.id));
   }
 
   const oldBill = [...data.recurring.values()].find((bill) => bill.debtId === account.id);
   const after = applyChanges(data, changes);
+  const gaps = [...new Map([...untracked(after), ...untracked(data)].map((gap) => [gap.id, gap])).values()]
+    .map((gap): Explained => ({ gap, cents: (data.transaction.get(gap.id)?.cents ?? 0) - (after.transaction.get(gap.id)?.cents ?? 0) }))
+    .filter(({ cents }) => cents);
   const updated = nextAccount(statement, account, existing ? after : null, at);
   changes.push(put('account', updated));
   for (const snapshot of snapshotsOf(statement, account.id)) if (!data.snapshot.has(snapshot.id)) changes.push(put('snapshot', snapshot));
@@ -486,7 +497,9 @@ function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
   if (!batch) return [];
   const changes: Change[] = [drop('import', id)];
   const gone = [...data.transaction.values()].filter((tx) => tx.importId === id);
-  changes.push(...gone.map((tx) => drop('transaction', tx.id)), ...unmoved(data, gone.filter((tx) => !batch.replaced.some((one) => one.id === tx.id))));
+  const own = gone.filter((tx) => !batch.replaced.some((one) => one.id === tx.id));
+  const itsOwn = [...own.map((tx) => drop('transaction', tx.id)), ...unmoved(data, own)];
+  changes.push(...gone.map((tx) => drop('transaction', tx.id)), ...itsOwn);
 
   const others = [...data.import.values()].filter((other) => other.id !== id && other.accountId === batch.accountId);
   // Its card payment goes too, unless you or a newer statement changed it since.
@@ -515,7 +528,7 @@ function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
     const bill = billAfter && same(other.bill?.before, billAfter) ? { ...other.bill!, before: billBefore } : other.bill;
     changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0, others.filter(({ at }) => at < other.at)), ...(bill && { bill }) }));
   });
-  let priced = data;
+  let priced = applyChanges(data, itsOwn);
   for (const tx of cheaperFirst([...before.values()], data)) {
     if (!data.account.has(tx.accountId)) continue;
     const back = put('transaction', tx.source === 'adjustment' ? sinceThen(data, tx) : stillFor(priced, tx));

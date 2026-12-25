@@ -1,5 +1,5 @@
-import { gapEnd, goalSides, isAfterBalance, shrinkGap, walletState } from '../core/balances';
-import { addDays, addMonths, diffDays, type ISODate, isMonthEnd, maxDate, minDate, weekStartOf } from '../core/dates';
+import { gapEnd, goalSides, isAfterBalance, paidByGoal, shrinkGap, walletState } from '../core/balances';
+import { addDays, addMonths, diffDays, type ISODate, isMonthEnd, maxDate, minDate, todayISO, weekStartOf } from '../core/dates';
 import { goalViews, refit } from '../core/goals';
 import { isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
@@ -12,6 +12,7 @@ import {
   type Account,
   type AccountType,
   applyChanges,
+  type BalanceSnapshot,
   type BankId,
   type Budget,
   type Category,
@@ -74,11 +75,11 @@ function newAccount(data: VaultData, { bank, type, cents, name = '', apr }: Acco
   };
 }
 
-const snapshotOf = ({ id }: Account, date: ISODate, cents: Cents): Change => put('snapshot', { id: `${id}:${date}`, accountId: id, date, cents, from: 'you' });
+const snapshotOf = ({ id }: Account, date: ISODate, cents: Cents, at: number): Change => put('snapshot', { id: `${id}:${date}`, accountId: id, date, cents, from: 'you', at });
 
 export function addAccount(data: VaultData, draft: AccountDraft, moment: Moment, order?: number): Change[] {
   const account = newAccount(data, draft, moment, order);
-  return [put('account', account), snapshotOf(account, moment.today, draft.cents)];
+  return [put('account', account), snapshotOf(account, moment.today, draft.cents, moment.now)];
 }
 
 export const editAccount = (data: VaultData, id: Id, patch: Partial<Pick<Account, 'name' | 'spendable' | 'apr' | 'creditLimit' | 'bank'>>): Change[] => {
@@ -114,18 +115,23 @@ function recount(goal: Goal, { id, since }: Transaction, more: Cents): Goal {
   };
 }
 
-/** Where a goal is kept once `cents` of its money moved there. What didn't move stays where it was. With `way` -1 it's as if it never did. */
-export function placed(goal: Goal, { with: other, placed: as }: GoalLink, cents: Cents, way: 1 | -1 = 1): Goal {
+/** How much of a goal really moved, never more than it had. */
+const movedOf = ({ placed: as }: GoalLink, cents: Cents): Cents => (!as ? 0 : as.cents > 0 ? Math.min(cents, as.cents) : Math.max(cents, as.cents));
+
+/** Where that leaves the goal. When only a part came back to your bank, it's still kept there. */
+const placeOf = ({ with: other, placed: as }: GoalLink, cents: Cents): Id | undefined => (as && (as.cents > 0 || as.cents < cents) ? other : undefined);
+
+/** Where a goal is kept once `cents` of its money moved there. What didn't move stays where it was. With `way` -1 it's as if it never did. After an old move it went somewhere else again, so that only changes how much went. */
+export function placed(goal: Goal, id: Id, link: GoalLink, cents: Cents, way: 1 | -1 = 1, isOld = way < 0 && goal.placedBy !== id): Goal {
+  const { placed: as } = link;
   if (!as) return goal;
   const isOut = as.cents > 0;
-  const moved = isOut ? Math.min(cents, as.cents) : Math.max(cents, as.cents);
+  const moved = movedOf(link, cents);
   const rest = as.cents - moved;
-  const place = isOut || rest ? other : undefined;
   const returned = !isOut && rest ? -moved : Math.max(0, rest) - as.over;
   const next = { ...goal, saved: goal.saved - way * moved };
-  // Since then it went somewhere else again.
-  if (way < 0 && goal.accountId !== place) return next;
-  return { ...next, accountId: way < 0 ? as.was : place, returned: (goal.returned ?? 0) + way * returned || undefined };
+  if (isOld) return next;
+  return { ...next, accountId: way < 0 ? as.was : placeOf(link, cents), placedBy: way < 0 ? as.by : id, returned: (goal.returned ?? 0) + way * returned || undefined };
 }
 
 /** What you bought since a goal moved, once that is another amount or didn't happen: its money was still in the other place. */
@@ -143,12 +149,13 @@ export function unmoved(data: VaultData, gone: readonly Transaction[]): Change[]
   const goals = new Map<Id, Goal>();
   const bought: Change[] = [];
   const isGone = ({ id }: { id: Id }) => gone.some((one) => one.id === id);
-  for (const tx of gone) {
+  // The last one first: each leaves the goal where it was before.
+  for (const tx of [...gone].reverse().sort((a, b) => b.createdAt - a.createdAt)) {
     const [part] = tx.goal?.parts ?? [];
     const kept = part && (goals.get(part.id) ?? data.goal.get(part.id));
     if (kept?.bought && tx.goal!.done && ![...data.transaction.values()].some((one) => one.goal?.done && one.goal.parts[0]?.id === kept.id && !isGone(one))) goals.set(kept.id, { ...kept, bought: undefined });
     if (kept && tx.goal!.placed) {
-      const back = placed(kept, tx.goal!, part.cents, -1);
+      const back = placed(kept, tx.id, tx.goal!, part.cents, -1);
       goals.set(part.id, back);
       bought.push(...boughtSince(data, tx, back).filter((change) => !isGone(change)));
     }
@@ -166,7 +173,9 @@ function recounted(data: VaultData, tx: Transaction, next: GoalLink | undefined)
   const [part] = tx.goal!.parts;
   const kept = part && tx.goal!.placed && data.goal.get(part.id);
   if (kept) {
-    const moved = placed(placed(kept, tx.goal!, part.cents, -1), next!, next!.parts[0]?.cents ?? 0);
+    const now = next!.parts[0]?.cents ?? 0;
+    if (now === part.cents) return [];
+    const moved = placed(placed(kept, tx.id, tx.goal!, part.cents, -1), tx.id, next!, now, 1, kept.placedBy !== tx.id);
     return [put('goal', moved), ...boughtSince(data, tx, moved)];
   }
   if (!isForWeek(tx)) return [];
@@ -195,12 +204,26 @@ export const evened = (data: VaultData, changes: readonly Change[]): Change[] =>
   );
 };
 
+/** What still has to come back for a goal, from which account, once this one and what it paid are gone. */
+function owingWithout(data: VaultData, goal: Goal, id: Id): Goal['owing'] {
+  if (goal.accountId === id) return undefined;
+  const owing = new Map((goal.owing ?? []).map((one) => [one.id, one.cents]));
+  for (const tx of data.transaction.values()) {
+    if (tx.accountId !== id || !tx.goal) continue;
+    const cents = sum(tx.goal.parts.filter((part) => part.id === goal.id).map((part) => part.cents));
+    const [place, more] = tx.goal.back ? [tx.goal.with, -cents] : [tx.goal.from, Math.min(cents, paidByGoal(tx))];
+    if (place && more) owing.set(place, (owing.get(place) ?? 0) + more);
+  }
+  const left = [...owing].filter(([place, cents]) => place !== id && cents).map(([place, cents]) => ({ id: place, cents }));
+  return left.length ? left : undefined;
+}
+
 /** Goals keep what they got and what they paid for, when the transactions that say so go. The ones kept there come back to you, or lose their money. */
 function goalsWithout(data: VaultData, id: Id, fate: 'keep' | 'empty'): Change[] {
   const accounts = [...data.account.values()].filter((account) => account.id !== id);
   const views = (txs: Iterable<Transaction>) => goalViews(data.goal.values(), accounts, [...txs], '', '');
   const before = views(data.transaction.values());
-  const after = views([...data.transaction.values()].filter((tx) => tx.accountId !== id));
+  const after = goalViews([...data.goal.values()].map((goal) => ({ ...goal, owing: owingWithout(data, goal, id) })), accounts, [...data.transaction.values()].filter((tx) => tx.accountId !== id), '', '');
   return before.flatMap(({ goal, saved, used, holds, behind, over }, i): Change[] => {
     const kept = goal.accountId === id;
     const now = after[i]!;
@@ -208,9 +231,10 @@ function goalsWithout(data: VaultData, id: Id, fate: 'keep' | 'empty'): Change[]
     // What still has to come back, or came back for nothing, is the same as before. Nothing comes back from an account that's gone.
     const owes = now.inside && !now.toMoveFrom ? 0 : behind;
     const returned = (goal.returned ?? 0) + now.behind - now.over - (kept ? 0 : owes - over);
-    if (!kept && !more && !paid && returned === (goal.returned ?? 0)) return [];
+    const { owing } = now.goal;
+    if (!kept && !more && !paid && returned === (goal.returned ?? 0) && JSON.stringify(owing) === JSON.stringify(goal.owing)) return [];
     const lost = kept && fate === 'empty' ? holds : 0;
-    return [put('goal', { ...goal, saved: goal.saved + more - lost, spent: (goal.spent ?? 0) + paid, returned: returned || undefined, accountId: kept ? undefined : goal.accountId })];
+    return [put('goal', { ...goal, saved: goal.saved + more - lost, spent: (goal.spent ?? 0) + paid, returned: returned || undefined, owing, ...(kept && { accountId: undefined, placedBy: undefined }) })];
   });
 }
 
@@ -325,6 +349,9 @@ export function expectedBalance({ account, balance }: AccountView, unproven: rea
   return balance - sum(own.filter(({ late }) => late).map(({ cents }) => cents)) + sum(own.filter(({ key }) => pending.includes(key)).map(({ cents }) => cents));
 }
 
+/** The day money went missing between two balances. When it can be older than this week, it must not eat into this week's money. */
+const missedOn = (since: ISODate, today: ISODate, weekStart: ISODate): ISODate => (since < weekStart ? addDays(weekStart, -1) : today);
+
 /** Less than a dollar off isn't worth a line in your history. */
 const WORTH_NOTING = 100;
 
@@ -346,7 +373,7 @@ export function setBalances(data: VaultData, entries: readonly TypedBalance[], {
     if (!view) continue;
     const { account } = view;
     changes.push(
-      snapshotOf(account, today, cents),
+      snapshotOf(account, today, cents, now),
       put('account', {
         ...account,
         balance: cents,
@@ -370,8 +397,7 @@ export function setBalances(data: VaultData, entries: readonly TypedBalance[], {
       put('transaction', {
         id: newId(),
         accountId: account.id,
-        // Older than this week: it must not eat into this week's money.
-        date: account.balanceDate < weekStart ? addDays(weekStart, -1) : today,
+        date: missedOn(account.balanceDate, today, weekStart),
         since: account.balanceDate,
         until: today,
         cents,
@@ -422,8 +448,8 @@ export interface QuickEntry {
   note?: string | undefined;
 }
 
-/** Adds something you typed. When the balance already felt it, it explains part of the "not tracked" money. */
-export function explain(data: VaultData, account: Account, tx: Transaction): Change[] {
+/** Adds something you typed. When the balance already felt it, it explains part of the "not tracked" money: `was` when you corrected it since. */
+export function explain(data: VaultData, account: Account, tx: Transaction, was?: Id): Change[] {
   const alone = [put('transaction', tx)];
   if (isAfterBalance(account, tx)) return alone;
   const gaps = [...data.transaction.values()].filter(
@@ -438,24 +464,39 @@ export function explain(data: VaultData, account: Account, tx: Transaction): Cha
   );
   // None is big enough when something else you didn't type went the other way.
   const biggest = [...gaps].sort((a, b) => Math.abs(b.cents) - Math.abs(a.cents))[0];
-  const gap = gaps.find(({ cents }) => cents === tx.cents) ?? gaps.find(({ cents }) => Math.abs(cents) >= Math.abs(tx.cents)) ?? biggest;
-  if (!gap) return [put('transaction', { ...tx, late: true })];
-  const left = shrinkGap(gap, tx.cents);
-  return [put('transaction', { ...tx, explains: { gap, cents: gap.cents - (left?.cents ?? 0) } }), left ? put('transaction', left) : drop('transaction', gap.id)];
+  const gap = gaps.find(({ id }) => id === was) ?? gaps.find(({ cents }) => cents === tx.cents) ?? gaps.find(({ cents }) => Math.abs(cents) >= Math.abs(tx.cents)) ?? biggest;
+  const left = gap && shrinkGap(gap, tx.cents);
+  const named = gap ? gap.cents - (left?.cents ?? 0) : 0;
+  // What is missing from your wallet is all it gave. The rest was cash the app didn't know about.
+  const next = { ...tx, unseen: unseenOf(account, tx.cents, named) };
+  if (!gap) return [put('transaction', { ...next, late: true })];
+  return [put('transaction', { ...next, explains: { gap, cents: named } }), left ? put('transaction', left) : drop('transaction', gap.id)];
 }
 
-/** The statement that says nothing of it is missing. */
-const closedBy = (data: VaultData, gap: Transaction, account: Account): ImportBatch | undefined =>
-  [...data.import.values()].find(({ accountId, to, gaps }) => accountId === account.id && to >= gapEnd(gap, account) && gaps?.some((one) => one.gap.id === gap.id));
+/** The part of a cash purchase that didn't come out of your wallet, once you typed what is in it. */
+const unseenOf = ({ type }: Account, cents: Cents, known: Cents): Cents | undefined => (type === 'cash' && known > cents ? known - cents : undefined);
+
+/** The statement that says nothing of it is missing: the one that gave it a name, or the first one read since. */
+function closedBy(data: VaultData, gap: Transaction, account: Account): ImportBatch | undefined {
+  const all = [...data.import.values()].filter(({ accountId, to, at }) => accountId === account.id && to >= gapEnd(gap, account) && at > gap.createdAt).sort((a, b) => a.at - b.at);
+  return all.find(({ gaps }) => gaps?.some((one) => one.gap.id === gap.id)) ?? all[0];
+}
+
+const inBatch = (batch: ImportBatch, gap: Transaction): Cents => batch.gaps?.find((one) => one.gap.id === gap.id)?.cents ?? 0;
 
 /** Money that has no name after all. When a statement for those days says nothing is missing, that one remembers it. */
 export function unnamed(data: VaultData, { gap, cents }: Explained): Change[] {
   const account = data.account.get(gap.accountId);
-  const closed = account && closedBy(data, gap, account);
-  if (closed) return [put('import', { ...closed, gaps: closed.gaps!.map((one) => (one.gap.id === gap.id ? { ...one, cents: one.cents + cents } : one)) })];
+  if (!account || !cents) return [];
+  const closed = closedBy(data, gap, account);
+  if (closed) {
+    const all = inBatch(closed, gap) + cents;
+    const gaps = [...(closed.gaps ?? []).filter((one) => one.gap.id !== gap.id), ...(all ? [{ gap, cents: all }] : [])];
+    return [put('import', { ...closed, gaps: gaps.length ? gaps : undefined })];
+  }
   const left = data.transaction.get(gap.id);
   const now = (left?.cents ?? 0) + cents;
-  if (!account || (!left && !now)) return [];
+  if (!left && !now) return [];
   return [now && now > 0 === gap.cents > 0 ? put('transaction', { ...gap, ...left, cents: now }) : drop('transaction', gap.id)];
 }
 
@@ -463,50 +504,92 @@ export function unnamed(data: VaultData, { gap, cents }: Explained): Change[] {
 function resized(data: VaultData, gap: Transaction, more: Cents): { changes: Change[]; by: Cents } {
   const account = data.account.get(gap.accountId);
   const closed = account && closedBy(data, gap, account);
-  const was = (closed ? closed.gaps!.find((one) => one.gap.id === gap.id)! : data.transaction.get(gap.id))?.cents ?? 0;
+  const was = closed ? inBatch(closed, gap) : (data.transaction.get(gap.id)?.cents ?? 0);
   const now = was + more;
   const left = Math.abs(now) < WORTH_NOTING || now > 0 !== gap.cents > 0 ? 0 : now;
   return { changes: left === was ? [] : unnamed(data, { gap, cents: left - was }), by: left - was };
 }
 
-/** A statement for those days came in, and nothing is missing. */
-const isProven = (data: VaultData, gap: Transaction, account: Account): boolean =>
-  [...data.import.values()].some(({ accountId, to, gaps }) => accountId === account.id && to >= gapEnd(gap, account) && !gaps?.some((one) => one.gap.id === gap.id));
+const covers = (gap: Transaction, account: Account, { date }: Transaction): boolean => (gap.since ?? gap.date) <= date && date <= gapEnd(gap, account);
+
+/** Nothing was missing from the first balance that had felt this. Without it something would be: this is that money. */
+function missingWithout(data: VaultData, account: Account, tx: Transaction): Transaction | undefined {
+  const known = [...data.snapshot.values()].filter(({ accountId }) => accountId === account.id).sort((a, b) => (a.date < b.date ? -1 : 1));
+  // Saved by an older version, only the last one says when.
+  const timeOf = ({ date, at }: BalanceSnapshot) => at ?? (account.balanceFrom === 'you' && date === account.balanceDate ? account.balanceAt : undefined);
+  const felt = known.find((one) => one.from === 'you' && !isAfterBalance({ ...account, balanceFrom: 'you', balanceDate: one.date, balanceAt: timeOf(one) ?? Infinity }, tx));
+  if (!felt) return undefined;
+  const at = timeOf(felt);
+  const isLate = at === undefined ? todayISO(new Date(tx.createdAt)) > felt.date : tx.createdAt > at;
+  // A statement read before that already said what happened on those days.
+  const isSettled = [...data.import.values()].some((one) => one.accountId === account.id && (at === undefined ? one.to <= felt.date : one.at < at) && !isAfterBalance({ ...account, balanceFrom: 'statement', balanceDate: one.to, balanceAt: one.at }, tx));
+  if (isLate || isSettled) return undefined;
+  const since = known.filter((one) => one !== felt && one.date <= tx.date).at(-1)?.date ?? tx.date;
+  return {
+    id: newId(),
+    accountId: account.id,
+    date: missedOn(since, felt.date, weekStartOf(felt.date, settingsOf(data, felt.date).weekStartsOn)),
+    since,
+    until: felt.date,
+    cents: tx.cents,
+    kind: tx.cents < 0 ? 'expense' : 'income',
+    ...(tx.cents > 0 && { incomeType: 'other' as const }),
+    name: '',
+    merchant: 'adjustment',
+    categoryId: 'other',
+    categoryBy: 'auto',
+    source: 'adjustment',
+    createdAt: at ?? tx.createdAt + 1,
+  };
+}
+
+/** Typed before the balance that had felt it, so that balance did expect it. */
+const isExpected = (account: Account, tx: Transaction): boolean => !isAfterBalance(account, tx) && !tx.late && (!tx.explains || tx.explains.known !== undefined);
+
+/** What that balance didn't expect. All of it can have a name by now, or nothing was missing, but it would change with this. */
+function gapWith(data: VaultData, account: Account, tx: Transaction): Transaction | undefined {
+  if (tx.explains) return tx.explains.gap;
+  const all = [...data.transaction.values()];
+  const gaps = [...all.filter(({ source }) => source === 'adjustment'), ...all.flatMap(({ explains }) => explains?.gap ?? []), ...[...data.import.values()].flatMap((batch) => (batch.gaps ?? []).map(({ gap }) => gap))];
+  return gaps.filter((one) => one.kind !== 'transfer' && one.accountId === account.id && one.createdAt > tx.createdAt && covers(one, account, tx)).sort((a, b) => a.createdAt - b.createdAt)[0] ?? missingWithout(data, account, tx);
+}
+
+/** The bank has another price, or another account, for something a balance had felt. What that balance didn't expect changes with it. */
+export function atBank(data: VaultData, tx: Transaction, line: Pick<Transaction, 'accountId' | 'cents'>): Change[] {
+  const account = data.account.get(tx.accountId);
+  const more = tx.cents - (line.accountId === tx.accountId ? line.cents : 0);
+  if (!account || !more || isAfterBalance(account, tx) || tx.late) return [];
+  const gap = gapWith(data, account, tx);
+  return gap && !closedBy(data, gap, account) ? resized(data, gap, more).changes : [];
+}
 
 /** It didn't explain that money after all. */
-function unexplain(data: VaultData, { explains }: Transaction): Change[] {
-  const account = explains && data.account.get(explains.gap.accountId);
-  return account && !isProven(data, explains.gap, account) ? unnamed(data, explains) : [];
-}
+const unexplain = (data: VaultData, { explains }: Transaction): Change[] => (explains ? unnamed(data, explains) : []);
 
 /** Something you typed before the balance that had felt it is another amount, or gone without `next`. What that balance didn't expect changes with it. */
 function corrected(data: VaultData, tx: Transaction, next?: Transaction): Change[] {
   const account = data.account.get(tx.accountId);
   const now = unexplain(data, tx);
-  const wasIn = !!account && !isAfterBalance(account, tx);
-  // Cash the wallet didn't have wasn't expected to come out of it either.
-  const feltOf = ({ cents, unseen = 0 }: Transaction): Cents => cents + unseen;
-  const isExpected = wasIn && !tx.late && (!tx.explains || tx.explains.known !== undefined);
-  const known = tx.explains?.known ?? feltOf(tx);
-  const covers = (gap: Transaction, { date }: Transaction) => (gap.since ?? gap.date) <= date && date <= gapEnd(gap, account!);
   const after = applyChanges(data, now);
-  // All of it can have a name by now, but it was there.
-  const others = [...after.transaction.values()];
-  const gaps = [...others.filter(({ source }) => source === 'adjustment'), ...others.flatMap(({ explains }) => explains?.gap ?? []), ...[...after.import.values()].flatMap((batch) => (batch.gaps ?? []).map(({ gap }) => gap))];
-  const gap = !isExpected
-    ? undefined
-    : (tx.explains?.gap ?? gaps.filter((one) => one.kind !== 'transfer' && one.accountId === account!.id && one.createdAt > tx.createdAt && covers(one, tx)).sort((a, b) => a.createdAt - b.createdAt)[0]);
-  const staysIn = wasIn && next?.accountId === tx.accountId && !isAfterBalance(account!, next);
-  const isSame = !!gap && staysIn && covers(gap, next);
-  const size = gap && resized(after, gap, known - (isSame ? feltOf(next) : 0));
+  // Without your word for it, a bill that was due by then still counts as paid.
+  const isBill = !next && !!account && !!tx.due && tx.due <= account.balanceDate && data.recurring.get(tx.recurringId ?? '')?.status === 'confirmed';
+  const wasExpected = !!account && !isBill && isExpected(account, tx);
+  const gap = wasExpected ? gapWith(after, account, tx) : undefined;
+  // Cash the wallet didn't have wasn't expected to come out of it either.
+  const known = tx.explains?.known ?? tx.cents + (tx.unseen ?? 0);
+  const staysIn = !!account && next?.accountId === tx.accountId && !isAfterBalance(account, next);
+  const isSame = !!gap && staysIn && covers(gap, account, next);
+  const unseen = wasExpected && staysIn ? unseenOf(account, next.cents, known) : undefined;
+  const felt = isSame ? next.cents + (unseen ?? 0) : 0;
+  const size = gap && resized(after, gap, known - felt);
   const changes = [...now, ...(size?.changes ?? [])];
   if (!next) return changes;
-  const plain = { ...next, explains: undefined, late: undefined };
-  if (isSame) return [...changes, put('transaction', feltOf(next) === known ? plain : { ...plain, explains: { gap, cents: -size!.by, known } })];
+  const plain = { ...next, explains: undefined, late: undefined, unseen: undefined };
+  if (isSame) return [...changes, put('transaction', { ...plain, unseen, explains: felt === known ? undefined : { gap, cents: 0 - size!.by, known } })];
   const to = data.account.get(next.accountId);
   // Nothing was missing from that balance, before and now.
-  if (!to || (isExpected && !gap && staysIn)) return [...changes, put('transaction', plain)];
-  return chain(data, () => changes, (then) => explain(then, to, plain));
+  if (!to || (wasExpected && !gap && staysIn)) return [...changes, put('transaction', { ...plain, unseen })];
+  return chain(data, () => changes, (then) => explain(then, to, plain, tx.explains?.gap.id));
 }
 
 export function quickAdd(data: VaultData, { cents, accountId, date, categoryId = 'other', incomeType, note }: QuickEntry, now: number): Change[] {
@@ -563,7 +646,6 @@ export function editTransaction(data: VaultData, id: Id, patch: TransactionPatch
   const edited = patched(tx, patch, 'you');
   const next = tx.goal ? { ...edited, goal: relink(data, tx, edited) } : edited;
   const isOther = next.cents !== tx.cents || next.date !== tx.date || next.accountId !== tx.accountId;
-  if (tx.unseen) next.unseen = next.accountId === tx.accountId ? Math.max(0, tx.unseen + tx.cents - next.cents) || undefined : undefined;
   const changes = isOther && tx.source === 'quick' ? corrected(data, tx, next) : [put('transaction', next)];
   return tx.goal ? evened(data, [...changes, ...recounted(data, tx, next.goal)]) : changes;
 }
@@ -823,7 +905,7 @@ export function addLoan(data: VaultData, { name, bank, owed, apr, payment, caden
   const account = newAccount(data, { bank, type: 'loan', cents: -owed, name, apr }, moment);
   return [
     put('account', account),
-    snapshotOf(account, moment.today, -owed),
+    snapshotOf(account, moment.today, -owed, moment.now),
     ...(payment > 0 ? addRepeat(data, { name, cents: payment, cadence, anchor: next, categoryId: 'debt', accountId: payFrom, debtId: account.id }, moment) : []),
   ];
 }

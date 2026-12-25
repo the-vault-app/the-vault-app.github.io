@@ -154,6 +154,17 @@ function live(seed: number, days = 120): string[] {
       const typed = lines.filter((one) => one.tx && data.transaction.get(one.tx)?.source === 'quick');
       const line = typed.length ? pick(typed) : undefined;
       if (line) for (const price of [Math.trunc(line.cents / 10), line.cents * 2]) detour(today, `${price} instead of ${line.cents} on ${line.place}, ${line.date}, and back`, (d) => editTransaction(d, line.tx!, { cents: price }), (d) => editTransaction(d, line.tx!, { cents: line.cents }));
+      // Deleted, and typed again: without it the balance you typed would miss that money, so the week and what is left don't change meanwhile.
+      const plain = line && !data.transaction.get(line.tx!)!.goal && line.at < (typedAt[line.place] ?? 0) && line.date > readTo[line.place]! && line.date !== typedOn[line.place] && !before.txs.some((one) => one.source === 'adjustment' && one.accountId === line.place && one.cents > 0) ? line : undefined;
+      if (plain) {
+        detour(today, `${plain.cents} of ${plain.date} on ${plain.place} deleted, and typed again`, (d) => deleteTransaction(d, plain.tx!), (d) => quickAdd(d, { cents: -plain.cents, accountId: plain.place, date: plain.date, categoryId: 'fun' }, moment.now));
+        const without = summarize(and(data, ...deleteTransaction(data, plain.tx!)), today);
+        // When the balance before it is from another week, nobody knows in which one it left.
+        const spent = before.week.spent - without.week.spent;
+        // Then it can be the cash a goal paid with again.
+        const freed = before.money.goals - without.money.goals;
+        if (freed < 0 || (freed && !before.txs.some((one) => one.accountId === 'cash' && one.goal)) || before.money.available !== without.money.available - freed || (spent && spent !== -plain.cents)) say(`${today} ${plain.cents} of ${plain.date} on ${plain.place} deleted: ${before.money.available} and ${before.week.spent} became ${without.money.available} and ${without.week.spent}`);
+      }
       // One move for more than one goal, or to where a goal is kept: less of it, and all of it again.
       const move = before.txs.find((one) => one.source === 'quick' && one.goal?.with && !one.goal.back && (one.goal.placed || one.goal.parts.length > 1));
       if (move) for (const part of [2, 10]) detour(today, `${move.cents} / ${part} moved, and back`, (d) => editTransaction(d, move.id, { cents: Math.trunc(move.cents / part) }), (d) => editTransaction(d, move.id, { cents: move.cents }));
@@ -175,7 +186,10 @@ function live(seed: number, days = 120): string[] {
         line.told = true;
         const after = apply(quickAdd(data, { cents: -line.cents, accountId: line.place, date: line.date, categoryId: 'fun' }, moment.now), `said late: ${-line.cents} on ${line.place}, ${line.date}`);
         const isFelt = line.at < (typedAt[line.place] ?? 0);
-        if (after.money.available !== available + (isFelt ? 0 : line.cents)) say(`a late ${line.cents} changed what is left by ${after.money.available - available}`);
+        // What was missing could have been the cash a goal paid with. Now it has another name, and that cash is held back again.
+        const held = after.money.goals - before.money.goals;
+        if (held < 0 || (held && !after.txs.some((one) => one.accountId === 'cash' && one.goal))) say(`a late ${line.cents} changed the goals by ${held}`);
+        if (after.money.available !== available - held + (isFelt ? 0 : line.cents)) say(`a late ${line.cents} changed what is left by ${after.money.available - available}`);
         const [tx] = added(was, data);
         line.tx = tx!.id;
         neverMind(was, today, 'late');
