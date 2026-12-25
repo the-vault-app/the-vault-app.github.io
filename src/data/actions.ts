@@ -3,7 +3,7 @@ import { addDays, addMonths, diffDays, type ISODate, isMonthEnd, maxDate, minDat
 import { goalViews, refit } from '../core/goals';
 import { isOperation } from '../core/merchants';
 import { type Cents, sum } from '../core/money';
-import { type Bill, openAccounts, payerIn } from '../core/payments';
+import { type Bill, openAccounts, type PaidFrom, payerIn, waitingIn } from '../core/payments';
 import { changeFrom, duesOf, firstDue, hasDates, onDay, type RepeatSuggestion, termsUntil } from '../core/repeats';
 import { type Cadence, cadenceDays, CADENCES, nextOccurrence, type Schedule } from '../core/schedule';
 import { freshSettings } from '../core/settings';
@@ -177,15 +177,31 @@ function placesWithout(data: VaultData, id: Id): Change[] {
   });
 }
 
-export function deleteAccount(data: VaultData, id: Id, { goals = 'keep' }: { goals?: 'keep' | 'empty' } = {}): Change[] {
-  const changes: Change[] = [drop('account', id), ...goalsWithout(data, id, goals), ...placesWithout(data, id)];
+/** The bills an account paid. What went out by `today` did. The next ones, and those still waiting, come from another account. */
+function billsWithout(data: VaultData, id: Id, today: ISODate | undefined): Change[] {
+  const accounts = openAccounts(data.account.values());
+  const payerOf = payerIn(accounts);
+  const bills = [...data.recurring.values()].flatMap((repeat): Change[] => {
+    if (repeat.debtId === id) return [drop('recurring', repeat.id)];
+    const next = repeat.accountId === id ? { ...repeat, accountId: undefined } : repeat;
+    if (!today || !hasDates(repeat)) return next === repeat ? [] : [put('recurring', next)];
+    const isOurs = (terms: PaidFrom) => payerOf(terms)?.id === id;
+    const goesOn = repeat.status === 'confirmed' && isOurs(repeat);
+    const open = goesOn && standing(data, repeat, today).open;
+    const was = goesOn ? termsUntil(repeat, open ? addDays(open, -1) : today) : repeat.earlier;
+    const earlier = was?.map((terms) => (isOurs(terms) ? { ...terms, accountId: id, gone: true as const } : terms));
+    return [put('recurring', { ...next, earlier, ...(goesOn && { plannedOn: today }) })];
+  });
+  const other = payerIn(accounts.filter((account) => account.id !== id))({});
+  const waiting = waitingIn(data.account.get(id));
+  return other && waiting.length ? [...bills, put('account', { ...other, pending: [...(other.pending ?? []), ...waiting] })] : bills;
+}
+
+export function deleteAccount(data: VaultData, id: Id, { goals = 'keep', today }: { goals?: 'keep' | 'empty'; today?: ISODate } = {}): Change[] {
+  const changes: Change[] = [drop('account', id), ...goalsWithout(data, id, goals), ...placesWithout(data, id), ...billsWithout(data, id, today)];
   for (const tx of data.transaction.values()) if (tx.accountId === id) changes.push(drop('transaction', tx.id));
   for (const batch of data.import.values()) if (batch.accountId === id) changes.push(drop('import', batch.id));
   for (const snapshot of data.snapshot.values()) if (snapshot.accountId === id) changes.push(drop('snapshot', snapshot.id));
-  for (const repeat of data.recurring.values()) {
-    if (repeat.debtId === id) changes.push(drop('recurring', repeat.id));
-    else if (repeat.accountId === id) changes.push(put('recurring', { ...repeat, accountId: undefined }));
-  }
   const settings = data.settings.get('settings');
   if (settings && (settings.quickAccountId === id || settings.pay?.accountId === id)) {
     changes.push(

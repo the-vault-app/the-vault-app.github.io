@@ -1,5 +1,5 @@
 import type { Account, Id, Recurring, Settings, Transaction, VaultData } from '../data/model';
-import { type Accrued, balanceOf, type CardState, followCard, followLoan, goalSides, isAfterBalance, ownTransfers, paidByGoal, walletState } from './balances';
+import { type Accrued, balanceOf, type CardState, followCard, followLoan, goalCash, goalSides, isAfterBalance, ownTransfers, paidByGoal, walletState } from './balances';
 import { type BudgetStatus, budgetStatus } from './budgets';
 import { addDays, diffDays, type ISODate, maxDate, minDate, weekEndOf, weekStartOf } from './dates';
 import { type DebtPayment, interestFor, minimumOf, payOff, type Payoff, payPart } from './debt';
@@ -138,8 +138,6 @@ const FAR = 104 * 7;
 const byDue = (a: Bill, b: Bill) => (a.due < b.due ? -1 : a.due > b.due ? 1 : b.cents - a.cents);
 const newestFirst = (a: Transaction, b: Transaction) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt);
 const out = (txs: readonly Transaction[]): Cents => -sum(txs.map((tx) => tx.cents));
-/** The part your goals paid isn't from your week. */
-const withoutGoals = (tx: Transaction): Transaction => (paidByGoal(tx) ? { ...tx, cents: tx.cents + paidByGoal(tx) } : tx);
 
 export function summarize(data: VaultData, today: ISODate): Summary {
   const settings = data.settings.get('settings') ?? freshSettings(today);
@@ -297,8 +295,13 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   const inAccounts = sum(views.filter(({ account }) => account.spendable).map(({ balance }) => balance));
   const newOnCards = sum(views.map(({ card }) => card?.fresh ?? 0));
   const goals = goalViews(data.goal.values(), accounts, txs, today, weekStart);
-  // Bought with cash the app didn't know about: the goal's money left one of your accounts, and it doesn't show yet.
-  const unseen = sum([...wallets.values()].flatMap(({ unknown }) => unknown.map(({ byGoal }) => byGoal)));
+  // Bought with cash the app didn't know about: the goal's money left one of your accounts, and maybe it doesn't show yet.
+  const { unseen, named } = goalCash([...wallets.values()].flatMap(({ unknown }) => unknown), accounts, txs);
+  /** The part your goals paid isn't from your week. */
+  const withoutGoals = (tx: Transaction): Transaction => {
+    const paid = paidByGoal(tx) + (named.get(tx.id) ?? 0);
+    return paid ? { ...tx, cents: tx.cents + paid } : tx;
+  };
   const inGoals = sum(goals.map(({ here }) => here)) + unseen;
   const inTfsa = sum(goals.filter(({ goal, inside }) => !inside && accountOf.get(goal.accountId!)!.type === 'tfsa').map(({ holds, here }) => holds - here));
   const money = {

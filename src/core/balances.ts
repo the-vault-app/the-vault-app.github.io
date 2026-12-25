@@ -130,10 +130,39 @@ export function followLoan(loan: Account, payments: readonly DatedMoney[]): { ow
   return { owed, bearing: owed, accrued: 0, since };
 }
 
+/** Cash the app didn't know about, the purchase that showed it, and how much of that a goal paid. */
+export interface UnknownCash extends DatedMoney {
+  tx: Transaction;
+  byGoal: Cents;
+}
+
+/**
+ * That cash came out of a bank account, and the goal's money with it. It's held back until the balances show it.
+ * When something is "not tracked" on those days, this is what it was. When nothing is missing anywhere, you had it on you.
+ */
+export function goalCash(unknown: readonly UnknownCash[], accounts: readonly Account[], txs: readonly Transaction[]): { unseen: Cents; named: Map<Id, Cents> } {
+  const banks = new Map(accounts.filter(({ spendable, type }) => spendable && type !== 'cash').map((account) => [account.id, account]));
+  const gaps = txs.filter((tx) => tx.source === 'adjustment' && tx.kind !== 'transfer' && tx.cents < 0 && banks.has(tx.accountId));
+  const named = new Map<Id, Cents>();
+  let unseen = 0;
+  for (const { tx, byGoal } of unknown) {
+    let left = byGoal;
+    for (const gap of gaps) {
+      if ((gap.since ?? gap.date) > tx.date || gapEnd(gap, banks.get(gap.accountId)!) < tx.date) continue;
+      const before = named.get(gap.id) ?? 0;
+      const part = Math.min(left, -gap.cents - before);
+      if (part) named.set(gap.id, before + part);
+      left -= part;
+    }
+    if ([...banks.values()].some((account) => isAfterBalance(account, tx))) unseen += left;
+  }
+  return { unseen, named };
+}
+
 /** Cash never goes below zero. Spending more than the wallet held means there was cash the app didn't know about. */
-export function walletState(wallet: Account, txs: readonly Transaction[]): { balance: Cents; unknown: (DatedMoney & { byGoal: Cents })[] } {
+export function walletState(wallet: Account, txs: readonly Transaction[]): { balance: Cents; unknown: UnknownCash[] } {
   let balance = Math.max(0, wallet.balance);
-  const unknown: (DatedMoney & { byGoal: Cents })[] = [];
+  const unknown: UnknownCash[] = [];
   // It started empty, so what you took out just before is where that money came from.
   const before = balance ? [] : txs.filter((tx) => tx.merchant === 'cash-out' && tx.cents < 0 && tx.accountId !== wallet.id && tx.date <= wallet.balanceDate).map(({ date, cents }) => ({ date, left: -cents }));
   const tookOut = (date: ISODate, cents: Cents): Cents => {
@@ -153,7 +182,7 @@ export function walletState(wallet: Account, txs: readonly Transaction[]): { bal
     balance += tx.cents;
     if (balance < 0) {
       const cents = -balance - tookOut(tx.date, -balance);
-      if (cents) unknown.push({ date: tx.date, cents, byGoal: Math.min(cents, paidByGoal(tx)) });
+      if (cents) unknown.push({ tx, date: tx.date, cents, byGoal: Math.min(cents, paidByGoal(tx)) });
       balance = 0;
     }
   }

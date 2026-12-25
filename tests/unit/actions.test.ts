@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import type { ISODate } from '../../src/core/dates';
+import { addDays, type ISODate } from '../../src/core/dates';
 import { nextOccurrence } from '../../src/core/schedule';
 import { summarize } from '../../src/core/summary';
 import {
@@ -242,6 +242,28 @@ describe('accounts and pay', () => {
     expect(all(after)).toHaveLength(1);
     expect([...after.recurring.values()][0]!.accountId).toBeUndefined();
     expect(after.settings.get('settings')!.quickAccountId).toBeUndefined();
+  });
+
+  test('what an account paid before you close it doesn’t come off another one', () => {
+    const weekly = (more = {}) => repeat({ cents: 3000, cadence: 'weekly', anchor: MONDAY, setOn: FRIDAY, ...more });
+    const two = account({ id: 'two', order: 1, balance: 50000 });
+    const day = addDays(FRIDAY, 11);
+    // Paid from it by name, or because it was your main one.
+    for (const bill of [weekly(), weekly({ accountId: undefined })]) {
+      const data = world(settings(), account(), two, bill);
+      expect(summarize(data, day).accounts.map(({ balance }) => balance)).toEqual([114000, 50000]);
+      const closed = run(data, deleteAccount(data, 'chq', { today: day }));
+      expect(summarize(closed, day).accounts.map(({ balance }) => balance)).toEqual([50000]);
+      expect(summarize(closed, day).repeats[0]).toMatchObject({ next: addDays(MONDAY, 14) });
+      // The next one does.
+      expect(summarize(closed, addDays(MONDAY, 14)).accounts.map(({ balance }) => balance)).toEqual([47000]);
+    }
+    // One that never went out still has to be paid, from the other account now.
+    const waiting = world(settings(), account({ balanceDate: day, pending: [`r1|${addDays(MONDAY, 7)}`] }), account({ id: 'two', order: 1, balance: 50000, balanceDate: day }), weekly({ id: 'r1' }));
+    const late = (data: VaultData) => summarize(data, day).bills.filter(({ status }) => status === 'late').map(({ due }) => due);
+    expect(late(waiting)).toEqual([addDays(MONDAY, 7)]);
+    const closed = run(waiting, deleteAccount(waiting, 'chq', { today: day }));
+    expect(late(closed)).toEqual([addDays(MONDAY, 7)]);
   });
 
   const paid = settings({ mode: 'pay', pay: { cents: 80000, cadence: 'weekly', anchor: FRIDAY, accountId: 'chq' } });

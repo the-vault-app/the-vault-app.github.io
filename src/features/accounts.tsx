@@ -98,7 +98,7 @@ function EditAccount({ id }: { id: Id }) {
   const canSpend = account.type === 'chequing' || account.type === 'savings' || account.type === 'cash';
   const kept = summary.goals.filter(({ goal, holds }) => goal.accountId === id && holds > 0);
   const remove = (goals: 'keep' | 'empty') => {
-    void act((current) => deleteAccount(current, id, { goals }), t.account.removed);
+    void act((current) => deleteAccount(current, id, { goals, today }), t.account.removed);
     close();
   };
   const edit = (patch: Parameters<typeof editAccount>[2]) => void act((current) => editAccount(current, id, patch));

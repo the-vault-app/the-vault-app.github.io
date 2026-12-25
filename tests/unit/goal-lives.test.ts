@@ -3,7 +3,7 @@ import { addDays, type ISODate, weekStartOf } from '../../src/core/dates';
 import { bankFor, mayHaveFelt } from '../../src/core/goals';
 import { sum } from '../../src/core/money';
 import { type Summary, summarize } from '../../src/core/summary';
-import { deleteAccount, deleteTransaction, editTransaction, quickAdd, setBalances } from '../../src/data/actions';
+import { deleteAccount, deleteTransaction, editTransaction, quickAdd, quickCash, setBalances } from '../../src/data/actions';
 import { buyWithGoal, linkMove, moveMoney, movedBack, placeGoal, putAway, removeGoal, saveGoal, skipWeek, unlinkGoal } from '../../src/data/goals';
 import { type Change, put, type VaultData } from '../../src/data/model';
 import { reviewStatement, saveReview, undoImport } from '../../src/sources/ingest';
@@ -40,6 +40,7 @@ function live(seed: number, days = 120): string[] {
     account({ id: 'bmo', bank: 'bmo', balance: opening.bmo!, order: 1, last4: '3333' }),
     account({ id: 'card', type: 'card', balance: opening.card!, carried: -opening.card!, order: 2, apr: 20, last4: '2222' }),
     account({ id: 'tfsa', type: 'tfsa', bank: 'wealthsimple', balance: opening.tfsa!, order: 3 }),
+    account({ id: 'cash', type: 'cash', bank: 'other', balance: 0, order: 4 }),
     repeat({ cents: cents(4000, 30000), anchor: addDays(FRIDAY, cents(1, 13)), setOn: FRIDAY }),
     repeat({ id: 'gym', name: 'Gym', merchant: 'gym zed', accountId: 'bmo', cadence: 'monthly', anchor: addDays(FRIDAY, cents(1, 25)), cents: cents(1500, 6000), setOn: FRIDAY }),
     put('goal', { id: 'pc', name: 'PC', target: cents(50000, 150000), weekly: cents(5, 60) * 100, saved: 0, createdAt: 1 }),
@@ -51,6 +52,9 @@ function live(seed: number, days = 120): string[] {
   const lines: Line[] = [];
   const typedAt: Record<string, number> = {};
   const typedOn: Record<string, ISODate> = {};
+  /** Accounts you still have. One closes along the way in half of the lives. */
+  let open = ['chq', 'bmo', 'card'];
+  const closes = next() < 0.5 ? { on: addDays(FRIDAY, cents(20, 90)), place: pick(open) } : null;
   /** Every statement still in the app, the newest last, and how far the one before it went. */
   const read: { place: string; id: string; before: ISODate }[] = [];
   const readTo: Record<string, ISODate> = { chq: FRIDAY, bmo: FRIDAY, card: FRIDAY };
@@ -72,7 +76,7 @@ function live(seed: number, days = 120): string[] {
   const shown = (s: Summary) => JSON.stringify([s.accounts.map(({ balance }) => balance), s.goals.map((view) => [view.holds, view.toMove, view.bought]), s.money.available]);
   const check = (today: ISODate, what: string) => {
     const s = summarize(data, today);
-    for (const place of ['chq', 'bmo', 'card']) {
+    for (const place of open) {
       const has = s.accounts.find(({ account: { id } }) => id === place)!.balance;
       if (has !== should(place)) say(`${today} ${what}: ${place} shows ${has}, the bank has ${should(place)}`);
     }
@@ -114,7 +118,7 @@ function live(seed: number, days = 120): string[] {
   for (let i = 1; i < days && !wrong.length; i++) {
     const today = addDays(FRIDAY, i);
     const week = weekStartOf(today, 5);
-    for (const bill of summarize(data, today).billsBetween(today, today)) book(bill.repeat.accountId!, today, -bill.cents, true, `${bill.repeat.id === 'gym' ? 'Gym Zed' : 'Pret Zed'} Magog QC`);
+    for (const bill of summarize(data, today).billsBetween(today, today)) book(bill.repeat.accountId ?? bankFor(summarize(data, today))!.id, today, -bill.cents, true, `${bill.repeat.id === 'gym' ? 'Gym Zed' : 'Pret Zed'} Magog QC`);
     const moment = { today, now: tick() };
     const before = check(today, 'in the morning');
     if (wrong.length) break;
@@ -133,10 +137,17 @@ function live(seed: number, days = 120): string[] {
     const isFelt = moved !== null && (typedAt[moved.bank] ?? 0) > moved.at;
     const roll = isWaiting && !isFelt ? pick([0.85, 0.9]) : (before.found || isFelt) && next() < 0.5 ? 0.5 : next();
 
+    if (closes && today >= closes.on && open.length === 3 && !moved && !returning) {
+      const { place } = closes;
+      open = open.filter((one) => one !== place);
+      for (const { id } of read.filter((one) => one.place === place)) read.splice(read.findIndex((one) => one.id === id), 1);
+      apply(deleteAccount(data, place, { today }), `closed ${place}`);
+      continue;
+    }
     const extra = next();
     if (extra < 0.05) {
       // Forgotten until now. Typed on the same day as a balance nobody can tell which came first, so not those.
-      const forgotten = lines.filter((one) => !one.told && !one.type && one.date > readTo[one.place]! && one.date !== typedOn[one.place]);
+      const forgotten = lines.filter((one) => !one.told && !one.type && open.includes(one.place) && one.date > readTo[one.place]! && one.date !== typedOn[one.place]);
       if (forgotten.length) {
         const line = pick(forgotten);
         const was = data;
@@ -157,24 +168,72 @@ function live(seed: number, days = 120): string[] {
     } else if (extra < 0.09) {
       // Typed and deleted later: only the bank knows again.
       const line = lines.findLast((one) => one.told && one.tx && data.transaction.get(one.tx)?.source === 'quick' && one.date > readTo[one.place]!);
-      if (line) {
+      const tx = line && data.transaction.get(line.tx!)!;
+      if (line && tx && !(tx.goal && returning)) {
         line.told = false;
+        for (const part of tx.goal?.parts ?? []) {
+          holds[part.id]! += part.cents;
+          if (tx.goal!.from) behind[part.id]! -= part.cents;
+        }
         apply(deleteTransaction(data, line.tx!), `deleted ${line.cents} of ${line.date} on ${line.place}`);
         delete line.tx;
       }
     } else if (extra < 0.12) {
       // A statement taken out again, long after.
-      const last = read.findLast(({ place }) => place === pick(['chq', 'bmo', 'card']));
+      const last = read.findLast(({ place }) => place === pick(open));
       const own = last && [...data.transaction.values()].filter(({ importId }) => importId === last.id);
       if (last && last === read.findLast(({ place }) => place === last.place) && !own!.some((tx) => tx.goal?.with)) {
         read.splice(read.indexOf(last), 1);
         readTo[last.place] = last.before;
         apply(undoImport(data.import.get(last.id)!, data), `took out the statement of ${last.place} after ${last.before}`);
       }
+    } else if (extra < 0.15) {
+      // Another price than you typed first, before any balance or statement had the real one.
+      const line = lines.findLast((one) => one.told && one.tx && data.transaction.get(one.tx)?.goal && data.transaction.get(one.tx)?.source === 'quick' && one.date > readTo[one.place]! && one.at > (typedAt[one.place] ?? 0));
+      if (line && !returning) {
+        const tx = data.transaction.get(line.tx!)!;
+        const [part] = tx.goal!.parts;
+        const now = all(data, today);
+        const price = cents(5000, 70000);
+        const paid = part!.cents === -tx.cents ? Math.min(price, part!.cents + holds[part!.id]!) : Math.min(price, part!.cents);
+        line.cents = -price;
+        holds[part!.id]! -= paid - part!.cents;
+        if (tx.goal!.from) behind[part!.id]! += paid - part!.cents;
+        apply(editTransaction(data, tx.id, { cents: -price }), `it cost ${price}, not ${-tx.cents}`);
+        // Another day, and back.
+        const typed = and(data, ...editTransaction(data, tx.id, { date: addDays(tx.date, -1) }));
+        const [is, fixed] = [data, and(typed, ...editTransaction(typed, tx.id, { date: tx.date }))].map((one) => all(one, today));
+        if (is !== fixed) say(`another day and back left something behind: ${is} became ${fixed}`);
+        if (price === -tx.cents && now !== is) say('the same price changed something');
+      }
+    } else if (extra < 0.17) {
+      // Out of the machine. Nobody types that in.
+      steps.push(`${today} cash out`);
+      book(pick(open), today, -cents(1, 8) * 2000, false, 'Magog QC', 'Retrait GAB');
+    } else if (extra < 0.21) {
+      const was = data;
+      const price = cents(500, 9000);
+      const entry = { cents: price, date: today, categoryId: 'fun' };
+      const wallet = Math.min(price, before.accounts.find(({ account: { id } }) => id === 'cash')!.balance);
+      if (next() < 0.5 || !view.holds || view.bought || returning?.id === goal.id) {
+        const after = apply(quickCash(data, entry, moment), `${price} in cash`);
+        if (after.money.available !== available - wallet) say(`${wallet} from the wallet took ${available - after.money.available}`);
+      } else {
+        const paid = Math.min(view.holds, price);
+        holds[goal.id]! -= paid;
+        if (!view.inside) behind[goal.id] = (behind[goal.id] ?? 0) + paid;
+        const after = apply(buyWithGoal(data, goal.id, entry, moment), `${price} in cash from ${goal.id}`);
+        const left = after.goals.find(({ goal: { id } }) => id === goal.id)!.here;
+        // Until a balance shows it, the goal's money is still held back. One that already did, did.
+        const gave = after.money.available - available - (view.here - left) + wallet;
+        const held = Math.min(price - wallet, paid);
+        if (gave < -held || gave > 0) say(`cash from a goal gave the week ${gave}, and ${held} was the most to hold back`);
+      }
+      neverMind(was, today, 'cash');
     } else if (roll < 0.14) {
       const was = data;
       const amount = cents(1000, 3000);
-      const place = pick(['chq', 'bmo', 'card']);
+      const place = pick(open);
       const line = book(place, today, -amount, true);
       const after = apply(quickAdd(data, { cents: amount, accountId: place, date: today, categoryId: 'fun' }, moment.now), `buy ${amount} on ${place}`);
       line.tx = added(was, data)[0]!.id;
@@ -183,7 +242,7 @@ function live(seed: number, days = 120): string[] {
     } else if (roll < 0.2) {
       // Never typed in: only the bank knows.
       steps.push(`${today} untold`);
-      book(pick(['chq', 'bmo', 'card']), today, -cents(5000, 9000), false);
+      book(pick(open), today, -cents(5000, 9000), false);
     } else if (roll < 0.28) {
       const plan = pick([{ weekly: cents(1, 80) * 100 }, { by: addDays(today, cents(-3, 200)) }, { target: cents(20000, 200000) }, { weekly: undefined, by: undefined }]);
       const after = apply(saveGoal(data, { name: goal.name, target: goal.target, weekly: goal.weekly, by: goal.by, ...plan }, moment, goal.id), `plan ${goal.id} ${JSON.stringify(plan)}`);
@@ -257,22 +316,24 @@ function live(seed: number, days = 120): string[] {
     } else if (roll < 0.7) {
       if (view.holds > 0 && !view.bought && returning?.id !== goal.id) {
         const price = cents(20000, 60000);
-        const place = pick(['chq', 'bmo', 'card']);
+        const place = pick(open);
         const paid = Math.min(view.holds, price);
         const typed = next() < 0.6;
         holds[goal.id]! -= paid;
-        book(place, today, -price, true, 'Ordi Zed Magog QC');
+        const line = book(place, today, -price, true, 'Ordi Zed Magog QC');
         const isFar = !view.inside;
         if (isFar) behind[goal.id] = (behind[goal.id] ?? 0) + paid;
         let after: Summary;
         if (typed) {
           const was = data;
           after = apply(buyWithGoal(data, goal.id, { cents: price, accountId: place, date: today, categoryId: 'shopping' }, moment), `bought ${goal.id} for ${price} on ${place}`);
+          line.tx = added(was, data)[0]!.id;
           neverMind(was, today, 'bought with a goal');
         }
         else {
           data = and(data, ...quickAdd(data, { cents: price, accountId: place, date: today, categoryId: 'shopping' }, moment.now));
           const tx = [...data.transaction.values()].find((one) => one.cents === -price && !one.goal)!;
+          line.tx = tx.id;
           after = apply(buyWithGoal(data, goal.id, { txId: tx.id }, moment), `bought ${goal.id} for ${price} on ${place}, linked`);
         }
         // What came back before and wasn't needed is there for this one.
@@ -315,7 +376,9 @@ function live(seed: number, days = 120): string[] {
         const after = apply(unlinkGoal(data, tx.id), `the purchase wasn't for ${part.id}`);
         // The money that came back is the goal's again.
         const reserved = after.goals.find(({ goal: { id } }) => id === part.id)!.here - owner.here;
-        if (after.money.available !== available - reserved) say(`the goal got ${reserved} back and the week ${after.money.available - available}`);
+        // What was held back for cash isn't anymore: now it's a purchase like any other.
+        const gave = after.money.available - available + reserved;
+        if (gave < 0 || gave > (tx.accountId === 'cash' ? part.cents : 0)) say(`the goal got ${reserved} back and the week ${after.money.available - available}`);
       }
     } else if (roll < 0.79) {
       if (!view.toMove && !(moved && moved.ids.includes(goal.id))) {
@@ -340,7 +403,7 @@ function live(seed: number, days = 120): string[] {
         if (shown(summarize(data, today)) !== shown(before)) say(`fixing a typing mistake left something behind: ${shown(before)} became ${shown(summarize(data, today))}`);
       }
     } else if (roll < 0.87) {
-      const places = ['chq', 'bmo', 'card'].filter((place) => (isWaiting && place === moved!.bank) || next() < 0.6);
+      const places = open.filter((place) => (isWaiting && place === moved!.bank) || next() < 0.6);
       if (places.length) {
         const real = (place: string) => opening[place]! + sum(lines.filter((line) => line.place === place).map((line) => line.cents));
         const entries = places.map((place) => ({ accountId: place, cents: real(place) }));
@@ -349,10 +412,16 @@ function live(seed: number, days = 120): string[] {
           typedAt[place] = now;
           typedOn[place] = today;
         }
-        apply(setBalances(data, entries, { today, now }), `typed the balances of ${places.join()}`);
+        const after = apply(setBalances(data, entries, { today, now }), `typed the balances of ${places.join()}`);
+        // Every bank balance is new: nothing is held back anymore but what the goals hold there.
+        if (open.every((place) => place === 'card' || places.includes(place))) {
+          const has = sum(after.accounts.filter(({ account: { spendable } }) => spendable).map(({ balance }) => balance));
+          const left = has - after.money.newOnCards - sum(after.goals.map(({ here }) => here));
+          if (after.money.available !== left) say(`${after.money.available} is left instead of ${left}`);
+        }
       }
     } else {
-      const place = isWaiting ? moved!.bank : pick(['chq', 'bmo', 'card']);
+      const place = isWaiting ? moved!.bank : pick(open);
       const to = addDays(today, isWaiting ? -1 : -cents(1, 5));
       if (to > readTo[place]!) {
         const review = reviewStatement(statement(place, to), data, { hash: `${place}${to}`, at: tick() });
@@ -379,7 +448,7 @@ function live(seed: number, days = 120): string[] {
 
   // At the end: every last line of the bank, in any order. Then the goals give their money back.
   const end = addDays(FRIDAY, days);
-  for (const { place } of ['chq', 'bmo', 'card'].map((place) => ({ place, at: next() })).sort((a, b) => a.at - b.at)) {
+  for (const { place } of open.map((place) => ({ place, at: next() })).sort((a, b) => a.at - b.at)) {
     if (wrong.length || readTo[place]! >= addDays(end, -1)) continue;
     const to = addDays(end, -1);
     data = and(data, ...saveReview(reviewStatement(statement(place, to), data, { hash: `${place}end`, at: tick() })));
@@ -387,7 +456,7 @@ function live(seed: number, days = 120): string[] {
     check(to, `at the end, with ${place}`);
   }
   // Closing an account changes nothing for the goals, or for the TFSA.
-  for (const place of wrong.length ? [] : ['chq', 'bmo', 'card']) {
+  for (const place of wrong.length ? [] : open) {
     const day = addDays(end, -1);
     const of = (s: Summary) => JSON.stringify([s.goals.map(({ holds: has, toMove, here }) => [has, toMove, here]), s.accounts.find(({ account: { id } }) => id === 'tfsa')!.balance]);
     const closed = and(data, ...deleteAccount(data, place));

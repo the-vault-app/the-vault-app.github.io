@@ -136,6 +136,8 @@ export interface EarlierTerms {
   cents: Cents;
   from: Recurring['from'];
   accountId?: Id | undefined;
+  /** You closed that account since. What it paid doesn't come off another one. */
+  gone?: true | undefined;
   setOn?: ISODate | undefined;
   plannedOn?: ISODate | undefined;
   /** The last day before you stopped it. After it, only what was really paid counts. */

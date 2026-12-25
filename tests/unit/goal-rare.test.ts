@@ -369,3 +369,34 @@ test('a purchase on one card is not a transfer of the same price from another ac
   const after = read(data, 1, 4, 100000, [line(3, -1000, 'Virement', 'WEALTHSIMPLE')]);
   expect(balance(after, 'bmo', 4)).toBe(balance(data, 'bmo', 4));
 });
+
+describe('bought in cash with a goal: held back until your bank shows it', () => {
+  const start = world(settings(), chq(), goal({ saved: 10000 }));
+  const cash = (data: VaultData, n: number, on = n) => and(data, ...buyWithGoal(data, 'pc', { cents: 10000, date: day(on), categoryId: 'shopping' }, at(n)));
+  const type = (data: VaultData, n: number, chqNow: number, more: { accountId: string; cents: number }[] = []) => and(data, ...setBalances(data, [{ accountId: 'chq', cents: chqNow }, ...more], at(n)));
+  const money = (data: VaultData, n: number) => [see(data, n).money.available, see(data, n).week.spent];
+
+  test('a new balance that felt it', () => {
+    const data = cash(start, 1);
+    expect(money(data, 1)).toEqual([90000, 0]);
+    expect(money(type(data, 3, 90000), 3)).toEqual([90000, 0]);
+    // More went out than that.
+    expect(money(type(data, 3, 85000), 3)).toEqual([85000, 5000]);
+  });
+
+  test('a new balance with nothing missing: it was money you had on you', () => {
+    expect(money(type(cash(start, 1), 3, 100000), 3)).toEqual([100000, 0]);
+  });
+
+  test('the balance first, then what you bought', () => {
+    expect(money(cash(type(start, 3, 90000), 3, 2), 3)).toEqual([90000, 0]);
+  });
+
+  test('two banks: it can still be missing from the other one', () => {
+    const both = cash(and(start, account({ id: 'bmo', bank: 'bmo', balance: 50000, balanceDate: day(0), order: 1 })), 1);
+    const one = type(both, 3, 100000);
+    expect(money(one, 3)).toEqual([140000, 0]);
+    expect(money(type(one, 4, 100000, [{ accountId: 'bmo', cents: 40000 }]), 4)).toEqual([140000, 0]);
+    expect(money(type(one, 4, 100000, [{ accountId: 'bmo', cents: 50000 }]), 4)).toEqual([150000, 0]);
+  });
+});

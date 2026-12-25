@@ -1,4 +1,4 @@
-import type { Account, Id, ImportBatch, Recurring, Transaction } from '../data/model';
+import type { Account, EarlierTerms, Id, ImportBatch, Recurring, Transaction } from '../data/model';
 import { missingSides } from './balances';
 import { addDays, type ISODate, maxDate } from './dates';
 import type { Cents } from './money';
@@ -57,13 +57,16 @@ export function findPayments(accounts: readonly Account[], txs: readonly Transac
   return { known, matches, planned, dueOf };
 }
 
+/** Where a bill is paid from. Nothing said: your main account. */
+export type PaidFrom = Partial<Pick<EarlierTerms, 'accountId' | 'gone'>>;
+
 interface BookInput {
   accounts: readonly Account[];
   /** Bills that count, or did until you stopped them. */
   repeats: readonly Recurring[];
   matches: readonly PaymentMatch[];
   batches: Iterable<ImportBatch>;
-  payerOf: (terms: Pick<Recurring, 'accountId'>) => Account | undefined;
+  payerOf: (terms: PaidFrom) => Account | undefined;
   today: ISODate;
 }
 
@@ -137,7 +140,7 @@ export const waitingIn = (payer: Account | undefined): readonly string[] => (pay
 /** Where a bill is paid from: the account it names, otherwise your main one. `accounts` in the order you see them. */
 export const payerIn = (accounts: readonly Account[]) => {
   const main = accounts.find(({ type, spendable }) => spendable && type !== 'cash') ?? accounts.find(({ spendable }) => spendable);
-  return ({ accountId }: Pick<Recurring, 'accountId'>): Account | undefined => accounts.find(({ id }) => id === accountId) ?? main;
+  return ({ accountId, gone }: PaidFrom): Account | undefined => accounts.find(({ id }) => id === accountId) ?? (gone ? undefined : main);
 };
 
 /** The accounts still in use, in the order you see them. */
