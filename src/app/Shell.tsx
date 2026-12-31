@@ -1,7 +1,7 @@
 import { CalendarDays, ChartPie, House, List, type LucideIcon, Plus } from 'lucide-react';
 import { type ComponentType, useEffect, useLayoutEffect } from 'react';
 import { AccountSheet, LoanSheet } from '../features/accounts';
-import { Activity } from '../features/activity';
+import { Activity, LinesSheet } from '../features/activity';
 import { BackupSheet } from '../features/backup';
 import { BalancesSheet } from '../features/balances';
 import { Bills, BillSheet } from '../features/bills';
@@ -10,7 +10,9 @@ import { CategoriesSheet } from '../features/categories';
 import { EraseSheet } from '../features/erase';
 import { GoalBuySheet, GoalMoveSheet, GoalPlaceSheet, GoalSheet } from '../features/goal';
 import { Home } from '../features/home';
-import { HistorySheet, ImportSheet } from '../features/import';
+import { FreeSheet } from '../features/free';
+import { AlertsSheet } from '../features/habits';
+import { FetchSheet, HistorySheet, ImportSheet } from '../features/import';
 import { LastsSheet, WhySheet } from '../features/numbers';
 import { ChangePinSheet, FingerprintSheet } from '../features/pin';
 import { PlanSheet } from '../features/plan';
@@ -22,6 +24,8 @@ import { Settings } from '../features/settings';
 import { SplitSheet } from '../features/split';
 import { StartSheet } from '../features/start';
 import { TxSheet } from '../features/tx';
+import { WishSheet } from '../features/wishes';
+import { WorthSheet } from '../features/worth';
 import { cx } from '../ui/bits';
 import { type OpenSheet, useApp } from './context';
 import { takeWaiting } from './files';
@@ -97,9 +101,11 @@ function Tabs({ route }: { route: Route }) {
 function AnySheet({ request, onClose }: { request: OpenSheet; onClose: () => void }) {
   switch (request.sheet) {
     case 'quick':
-      return <QuickSheet onClose={onClose} />;
+      return <QuickSheet wish={request.wish} onClose={onClose} />;
     case 'import':
       return <ImportSheet files={request.files} onClose={onClose} />;
+    case 'fetch':
+      return <FetchSheet onClose={onClose} />;
     case 'history':
       return <HistorySheet onClose={onClose} />;
     case 'balances':
@@ -113,7 +119,7 @@ function AnySheet({ request, onClose }: { request: OpenSheet; onClose: () => voi
     case 'split':
       return <SplitSheet onClose={onClose} />;
     case 'goal':
-      return <GoalSheet id={request.id} onClose={onClose} />;
+      return <GoalSheet id={request.id} wish={request.wish} onClose={onClose} />;
     case 'goal-move':
       return <GoalMoveSheet id={request.id} way={request.way} onClose={onClose} />;
     case 'goal-place':
@@ -124,6 +130,16 @@ function AnySheet({ request, onClose }: { request: OpenSheet; onClose: () => voi
       return <PlanSheet mode={request.mode} onClose={onClose} />;
     case 'tx':
       return <TxSheet id={request.id} onClose={onClose} />;
+    case 'lines':
+      return <LinesSheet title={request.title} ids={request.ids} onClose={onClose} />;
+    case 'wish':
+      return <WishSheet id={request.id} draft={request.draft} onClose={onClose} />;
+    case 'worth':
+      return <WorthSheet onClose={onClose} />;
+    case 'free':
+      return <FreeSheet onClose={onClose} />;
+    case 'alerts':
+      return <AlertsSheet onClose={onClose} />;
     case 'budget':
       return <BudgetSheet categoryId={request.categoryId} onClose={onClose} />;
     case 'bill':

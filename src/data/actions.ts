@@ -1,4 +1,4 @@
-import { gapEnd, goalSides, isAfterBalance, paidByGoal, shrinkGap, walletState } from '../core/balances';
+import { fromBank, gapEnd, goalSides, isAfterBalance, paidByGoal, shrinkGap, walletState } from '../core/balances';
 import { addDays, addMonths, diffDays, type ISODate, isMonthEnd, maxDate, minDate, todayISO, weekStartOf } from '../core/dates';
 import { goalViews, refit } from '../core/goals';
 import { isOperation } from '../core/merchants';
@@ -478,11 +478,11 @@ const unseenOf = ({ type }: Account, cents: Cents, known: Cents): Cents | undefi
 
 /** The statement that says nothing of it is missing: the one that gave it a name, or the first one read since. */
 function closedBy(data: VaultData, gap: Transaction, account: Account): ImportBatch | undefined {
-  const all = [...data.import.values()].filter(({ accountId, to, at }) => accountId === account.id && to >= gapEnd(gap, account) && at > gap.createdAt).sort((a, b) => a.at - b.at);
+  const all = [...data.import.values()].filter(({ accountId, to, at, download }) => accountId === account.id && !download && to >= gapEnd(gap, account) && at > gap.createdAt).sort((a, b) => a.at - b.at);
   return all.find(({ gaps }) => gaps?.some((one) => one.gap.id === gap.id)) ?? all[0];
 }
 
-const inBatch = (batch: ImportBatch, gap: Transaction): Cents => batch.gaps?.find((one) => one.gap.id === gap.id)?.cents ?? 0;
+export const inBatch = (batch: ImportBatch, gap: Transaction): Cents => batch.gaps?.find((one) => one.gap.id === gap.id)?.cents ?? 0;
 
 /** Money that has no name after all. When a statement for those days says nothing is missing, that one remembers it. */
 export function unnamed(data: VaultData, { gap, cents }: Explained): Change[] {
@@ -522,7 +522,13 @@ function missingWithout(data: VaultData, account: Account, tx: Transaction): Tra
   const at = timeOf(felt);
   const isLate = at === undefined ? todayISO(new Date(tx.createdAt)) > felt.date : tx.createdAt > at;
   // A statement read before that already said what happened on those days.
-  const isSettled = [...data.import.values()].some((one) => one.accountId === account.id && (at === undefined ? one.to <= felt.date : one.at < at) && !isAfterBalance({ ...account, balanceFrom: 'statement', balanceDate: one.to, balanceAt: one.at }, tx));
+  const isSettled = [...data.import.values()].some(
+    (one) =>
+      one.accountId === account.id &&
+      !(one.download && one.closing === null) &&
+      (at === undefined ? one.to <= felt.date : one.at < at) &&
+      !isAfterBalance({ ...account, balanceFrom: one.download ? 'download' : 'statement', balanceDate: one.asOf ?? one.to, balanceAt: one.at }, tx),
+  );
   if (isLate || isSettled) return undefined;
   const since = known.filter((one) => one !== felt && one.date <= tx.date).at(-1)?.date ?? tx.date;
   return {
@@ -669,7 +675,7 @@ export function alwaysFor(data: VaultData, id: Id, patch: Pick<TransactionPatch,
 /** Bank lines stay: they can be undone with their import. Only what you typed can be deleted. */
 export function deleteTransaction(data: VaultData, id: Id): Change[] {
   const tx = data.transaction.get(id);
-  return tx && tx.source !== 'statement' ? evened(data, [drop('transaction', id), ...unmoved(data, [tx]), ...(tx.source === 'quick' ? corrected(data, tx) : [])]) : [];
+  return tx && !fromBank(tx) ? evened(data, [drop('transaction', id), ...unmoved(data, [tx]), ...(tx.source === 'quick' ? corrected(data, tx) : [])]) : [];
 }
 
 export function gotPaid(data: VaultData, { date, cents, inBalance }: { date: ISODate; cents: Cents; inBalance: boolean }, now: number): Change[] {

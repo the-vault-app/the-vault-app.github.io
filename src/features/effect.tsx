@@ -42,7 +42,8 @@ export function Effect({ before, after }: { before: Summary; after: Summary }) {
   );
 }
 
-function Change({ label, before, after, tone }: { label: string; before: string | null; after: string; tone?: 'alert' | 'warn' | undefined }) {
+/** One thing, before and after. */
+export function Change({ label, before, after, tone }: { label: string; before: string | null; after: string; tone?: 'alert' | 'warn' | undefined }) {
   const { t } = useLang();
   const moved = before !== null && before !== after;
   return (

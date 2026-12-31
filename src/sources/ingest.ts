@@ -1,3 +1,4 @@
+import { assign, LAST_RESORT } from '../core/assign';
 import { cardState, gapEnd, isAfterBalance, POSTING_DAYS, shrinkGap } from '../core/balances';
 import { addDays, diffDays, type ISODate, minDate } from '../core/dates';
 import { looksMoved } from '../core/goals';
@@ -7,7 +8,7 @@ import { findPayments, LATE_DAYS, openAccounts } from '../core/payments';
 import { changeFrom, hasDates, linkRepeats, provesPayment } from '../core/repeats';
 import { cadenceDays } from '../core/schedule';
 import { fold } from '../core/text';
-import { atBank, deleteAccount, evened, relink, unmoved, unnamed } from '../data/actions';
+import { atBank, deleteAccount, evened, inBatch, relink, unmoved, unnamed } from '../data/actions';
 import {
   type Account,
   applyChanges,
@@ -17,6 +18,7 @@ import {
   chain,
   type Change,
   drop,
+  type Id,
   type ImportBatch,
   newId,
   put,
@@ -25,7 +27,9 @@ import {
   type Transaction,
   type VaultData,
 } from '../data/model';
-import type { ParsedLine, ParsedStatement } from './types';
+import { apart, bankKey, dayOf, DAYS_APART, type Origin, originsOf } from './lines';
+import { type Choice, place, type Placed } from './place';
+import type { Download, ParsedLine, ParsedStatement } from './types';
 
 export interface LineReview {
   /** new: will be added. known: already there. matched: confirms a quick add. */
@@ -53,7 +57,11 @@ export interface StatementReview {
   changes: Change[];
 }
 
-const bankKey = (line: ParsedLine): string => `${line.date}|${line.cents}|${fold(`${line.type} ${line.text}`)}`;
+/** Its day and how sure it is, from the files that have it. A statement has the last word. */
+function settled(tx: Transaction, origins: readonly Origin[]): Transaction {
+  const final = origins.find(({ batch }) => !batch.download);
+  return { ...tx, date: dayOf((final ?? origins[0]!).key), posted: final && tx.posted, source: final ? 'statement' : 'download' };
+}
 
 function findAccount({ bank, type, last4 }: ParsedStatement, accounts: Iterable<Account>): Account | undefined {
   const open = [...accounts].filter((a) => !a.closed && a.bank === bank && (a.type === 'card') === (type === 'card'));
@@ -69,16 +77,18 @@ const priceGap = (tx: Transaction, line: ParsedLine): number => Math.abs(tx.cent
 /** Close enough for a rounded price, the tax, a small tip, or pay that changes a little. */
 const closePrice: Fits = (tx, line) => tx.cents > 0 === line.cents > 0 && priceGap(tx, line) <= 0.15;
 
+/** How unlikely it is that this line is what you typed. */
+const distance = (tx: Transaction, line: ParsedLine, more: number): number => {
+  const days = diffDays(tx.date, line.date) + more;
+  // An account prints the day it was posted, rarely before you typed it. A card prints the day you bought it: you typed it a day late.
+  const wait = days >= 0 ? days : line.posted ? 0.5 : POSTING_DAYS - days;
+  return samePrice(tx, line) ? wait : wait + 2 + 50 * priceGap(tx, line);
+};
+
 /** Pairs bank lines with what you typed, as many as possible: whatever misses its line counts twice. */
 function pairOff(typed: readonly Transaction[], lines: readonly ParsedLine[], fits: Fits, unlikely: Fits = () => false): Map<ParsedLine, Transaction> {
-  const distance = (tx: Transaction, line: ParsedLine): number => {
-    const days = diffDays(tx.date, line.date) + (unlikely(tx, line) ? 2 * POSTING_DAYS : 0);
-    // An account prints the day it was posted, rarely before you typed it. A card prints the day you bought it: you typed it a day late.
-    const wait = days >= 0 ? days : line.posted ? 0.5 : POSTING_DAYS - days;
-    return samePrice(tx, line) ? wait : wait + 2 + 50 * priceGap(tx, line);
-  };
   const options = typed
-    .flatMap((tx) => lines.filter((line) => fits(tx, line)).map((line) => ({ tx, line, far: distance(tx, line) })))
+    .flatMap((tx) => lines.filter((line) => fits(tx, line)).map((line) => ({ tx, line, far: distance(tx, line, unlikely(tx, line) ? 2 * POSTING_DAYS : 0) })))
     .sort((a, b) => a.far - b.far);
 
   // The closest ones first.
@@ -182,17 +192,95 @@ function applyRule(identity: Identity, rule: Rule | undefined): Pick<Transaction
   };
 }
 
-export function reviewStatement(statement: ParsedStatement, data: VaultData, { hash, at }: { hash: string; at: number }): StatementReview {
+/** The words of a line without its day, its amount and its numbers. */
+const wordsOf = (key: string): string => key.split('|').slice(2).join('|').replace(/\d+/g, '#');
+const plain = (text: string): string => ` ${fold(text).replace(/[^a-z0-9]+/g, ' ').trim()} `;
+
+/** The bank's website can name a shop in other words than its statement. This says which one it is, when that's certain. */
+function shopFinder(account: Account, mine: readonly Transaction[], origins: ReadonlyMap<Id, Origin[]>, data: VaultData): (line: ParsedLine, identity: Identity) => Identity {
+  // A line that a statement named since tells whose words those are, unless the bank uses them for several shops.
+  const named = new Map<string, Transaction | null>();
+  for (const tx of mine) {
+    if (tx.source !== 'statement') continue;
+    for (const { batch, key } of origins.get(tx.id) ?? []) {
+      if (!batch.download) continue;
+      const words = `${tx.cents > 0}${wordsOf(key)}`;
+      const before = named.get(words);
+      named.set(words, before === undefined || before?.merchant === tx.merchant ? tx : null);
+    }
+  }
+  const bills = [...data.recurring.values()].filter(({ status, merchant, accountId }) => status === 'confirmed' && merchant && !isOperation(merchant) && (!accountId || accountId === account.id));
+  return (line, identity) => {
+    const tx = named.get(`${line.cents > 0}${wordsOf(bankKey(line))}`);
+    if (tx) return { ...identity, name: tx.name, merchant: tx.merchant, ...(tx.categoryBy === 'auto' && { kind: tx.kind, category: tx.categoryId as Identity['category'] }) };
+    const text = plain(`${line.type} ${line.text}`);
+    const bill = bills.find(({ merchant, min, max }) => text.includes(` ${merchant} `) && -line.cents >= min * 0.97 && -line.cents <= max * 1.03);
+    return bill ? { ...identity, merchant: bill.merchant!, kind: 'expense' } : identity;
+  };
+}
+
+/** Which lines are already here, from another file. */
+function knownLines({ lines, from, to, download, type }: ParsedStatement, mine: readonly Transaction[], batches: readonly ImportBatch[]): { known: Map<ParsedLine, Transaction>; origins: Map<Id, Origin[]> } {
+  const origins = originsOf(mine, batches);
+  const known = new Map<ParsedLine, Transaction>();
+  const sameKind = ({ batch }: Origin) => !!batch.download === !!download;
+
+  // What is already here, as a pile to take from: two identical coffees need two matches.
+  // Only a file of the same kind for some of the same days can repeat a line word for word. The next card statement
+  // can still start with a day from the last one, because it prints the day you bought something.
+  const shared = new Map<Transaction, string[]>();
+  for (const tx of mine) {
+    const keys = origins.get(tx.id)?.filter((origin) => sameKind(origin) && origin.batch.from <= to && from <= origin.batch.to).map(({ key }) => key);
+    if (keys?.length) shared.set(tx, keys);
+  }
+  for (const line of lines) {
+    const has = (fits: (key: string) => boolean) => [...shared].find(([, keys]) => keys.some(fits))?.[0];
+    // Same month imported in the other language: the words differ, the day and amount don't.
+    const found = has((key) => key === bankKey(line)) ?? has((key) => key.startsWith(`${line.date}|${line.cents}|`));
+    if (!found) continue;
+    shared.delete(found);
+    known.set(line, found);
+  }
+
+  // A download and a statement tell the same thing in other words, sometimes on another day. The price and the nearest days decide.
+  const used = new Set(known.values());
+  const other = mine.filter((tx) => !used.has(tx) && origins.has(tx.id) && !origins.get(tx.id)!.some(sameKind));
+  const left = lines.filter((line) => !known.has(line));
+  const statements = download ? batches.filter((batch) => !batch.download) : [{ from, to }];
+  for (const cents of new Set(left.map((line) => line.cents))) {
+    const txs = other.filter((tx) => tx.cents === cents).map((tx) => ({ tx, line: null, merchant: tx.merchant, days: [tx.date, tx.posted ?? tx.date], sure: type !== 'card' || !!tx.posted, files: origins.get(tx.id)!.map(({ batch }) => batch) }));
+    if (!txs.length) continue;
+    const ours = left.filter((line) => line.cents === cents).map((line) => ({ tx: null, line, merchant: identify({ ...line, card: type === 'card' }).merchant, days: [line.date, line.posted ?? line.date], sure: type !== 'card' || !!line.posted, files: [{ from, to }] }));
+    const [inDownload, onStatement] = download ? [ours, txs] : [txs, ours];
+    // A statement can't have what came after its last day, and a download can't have what was over before its first.
+    const could = (a: (typeof inDownload)[number], b: (typeof onStatement)[number]) => b.files.every((file) => a.days[0]! <= file.to) && a.files.every((file) => b.days.some((day) => (b.sure ? day : addDays(day, DAYS_APART)) >= file.from));
+    const costs = inDownload.map((a) => onStatement.map((b) => (could(a, b) ? apart(a.days[0]!, b.days, b.sure) + (a.merchant === b.merchant ? 0 : DAYS_APART) : Infinity)));
+    // What you bought in a statement's last days can be missing from it. Then two others a day off are less likely than one that isn't there yet.
+    const leave = inDownload.map(({ days: [day] }) => {
+      const before = Math.max(0, ...statements.filter((s) => s.from <= day! && day! <= s.to).map((s) => diffDays(day!, s.to)));
+      return before < DAYS_APART ? 2 * DAYS_APART + 1.5 * before : LAST_RESORT;
+    });
+    assign(costs, leave).forEach((column, row) => {
+      if (column === null) return;
+      const pair = [inDownload[row]!, onStatement[column]!];
+      known.set(pair.find(({ line }) => line)!.line!, pair.find(({ tx }) => tx)!.tx!);
+    });
+  }
+  return { known, origins };
+}
+
+/** `into` is the account it goes to, null for a new one. Left out, the statement itself says it. */
+export function reviewStatement(statement: ParsedStatement, data: VaultData, { hash, at, into, newAccount = newId() }: { hash: string; at: number; into?: Account | null; newAccount?: Id }): StatementReview {
   const importId = newId();
-  const existing = findAccount(statement, data.account.values());
+  const existing = into === undefined ? findAccount(statement, data.account.values()) : (into ?? undefined);
   const isCard = statement.type === 'card';
   const account: Account = existing ?? {
-    id: newId(),
+    id: newAccount,
     name: '',
     bank: statement.bank,
     type: statement.type,
     spendable: !isCard,
-    balance: statement.opening,
+    balance: statement.opening ?? 0,
     balanceDate: addDays(statement.from, -1),
     balanceAt: at,
     balanceFrom: 'statement',
@@ -203,40 +291,33 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
   const batches = [...data.import.values()].filter((batch) => batch.accountId === account.id);
   const rules = [...data.rule.values()];
 
-  // What is already here, as a pile to take from: two identical coffees need two matches.
-  // Only a statement for some of the same days can repeat a line. The next card statement can still start
-  // with a day from the last one, because it prints the day you bought something.
-  const shared = new Set(batches.filter((batch) => batch.from <= statement.to && statement.from <= batch.to).map(({ id }) => id));
-  const unused = new Set(mine.filter((tx) => tx.source === 'statement' && tx.importId && shared.has(tx.importId)));
-  const known = new Map<ParsedLine, Transaction>();
-  for (const line of statement.lines) {
-    const here = [...unused];
-    // Same month imported in the other language: the words differ, the day and amount don't.
-    const found = here.find((tx) => tx.bankKey === bankKey(line)) ?? here.find((tx) => tx.bankKey?.startsWith(`${line.date}|${line.cents}|`));
-    if (!found) continue;
-    unused.delete(found);
-    known.set(line, found);
-  }
-
+  const { known, origins } = knownLines(statement, mine, batches);
   const confirmed = confirmedBy(statement.lines.filter((line) => !known.has(line)), account, data);
   const replaced: Transaction[] = [];
   const fresh: Transaction[] = [];
+  const sameShop = statement.download && shopFinder(account, mine, origins, data);
   const lines = statement.lines.map((line): LineReview => {
-    const here = known.get(line);
-    if (here) return { status: 'known', tx: here };
-
-    const identity = identify({ ...line, card: isCard });
+    const printed = identify({ ...line, card: isCard });
+    const identity = sameShop ? sameShop(line, printed) : printed;
     const rule = ruleFor(identity, line.cents, rules);
+    const words = { name: identity.name, merchant: identity.merchant, raw: [line.type, line.text].filter(Boolean).join(' | ') };
+    const here = known.get(line);
+    if (here) {
+      if (statement.download || here.source !== 'download') return { status: 'known', tx: here };
+      // The first statement that has it: its day and its words are the ones to go by. What you chose stays.
+      return { status: 'known', tx: { ...here, ...words, date: line.date, posted: line.posted, source: 'statement', ...(here.categoryBy === 'auto' && { unsure: undefined, ...applyRule(identity, rule) }) } };
+    }
+
     const tx: Transaction = {
       id: newId(),
       accountId: account.id,
       date: line.date,
+      // Also when it's the same day: without it, the day isn't known.
+      ...(line.posted && { posted: line.posted }),
       cents: line.cents,
-      name: identity.name,
-      merchant: identity.merchant,
-      raw: [line.type, line.text].filter(Boolean).join(' | '),
+      ...words,
       ...applyRule(identity, rule),
-      source: 'statement',
+      source: statement.download ? 'download' : 'statement',
       importId,
       bankKey: bankKey(line),
       createdAt: at,
@@ -279,7 +360,7 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     priced = applyChanges(priced, [put('transaction', tx)]);
   }
 
-  const changes: Change[] = lines.filter(({ status }) => status !== 'known').map(({ tx }) => put('transaction', tx));
+  const changes: Change[] = lines.filter(({ tx }) => data.transaction.get(tx.id) !== tx).map(({ tx }) => put('transaction', tx));
 
   // Cash taken from a machine goes into the wallet.
   const wallet = [...data.account.values()].find((other) => other.type === 'cash' && !other.closed);
@@ -306,8 +387,10 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     const since = gap.since ?? gap.date;
     const until = gapEnd(gap, account);
     const explained = sum(fresh.filter((tx) => tx.kind === gap.kind && tx.date > since && tx.date <= until && !bills.has(tx.id)).map((tx) => tx.cents));
-    if (!explained && statement.to < until) continue;
-    const left = statement.to >= until ? null : shrinkGap(gap, explained);
+    // A statement that covers it explains it all. A download can still miss the last days.
+    const whole = !statement.download && statement.to >= until;
+    if (!explained && !whole) continue;
+    const left = whole ? null : shrinkGap(gap, explained);
     changes.push(left ? put('transaction', left) : drop('transaction', gap.id));
   }
 
@@ -318,11 +401,21 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     .filter(({ cents }) => cents);
   const updated = nextAccount(statement, account, existing ? after : null, at);
   changes.push(put('account', updated));
-  for (const snapshot of snapshotsOf(statement, account.id)) if (!data.snapshot.has(snapshot.id)) changes.push(put('snapshot', snapshot));
+  for (const snapshot of snapshotsOf(statement, account.id)) {
+    const there = data.snapshot.get(snapshot.id);
+    if (!there || (there.from === 'statement' && !statement.download)) changes.push(put('snapshot', snapshot));
+  }
 
   const count = (status: LineReview['status']) => lines.filter((line) => line.status === status).length;
+  const also = statement.lines.flatMap((line) => {
+    const tx = known.get(line);
+    return tx && origins.has(tx.id) ? [{ id: tx.id, key: bankKey(line) }] : [];
+  });
   const batch: ImportBatch = {
     id: importId,
+    ...(statement.download && { download: true }),
+    ...(statement.layout && { layout: statement.layout }),
+    ...(statement.flipped && { flipped: true }),
     fileHash: hash,
     bank: statement.bank,
     accountId: account.id,
@@ -330,10 +423,12 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     to: statement.to,
     opening: statement.opening,
     closing: statement.closing,
+    ...(statement.asOf && { asOf: statement.asOf }),
     added: count('new'),
     duplicates: count('known'),
     matched: count('matched'),
     at,
+    ...(also.length && { also }),
     replaced,
     ...(gaps.length && { gaps }),
     accountBefore: existing ?? null,
@@ -347,7 +442,9 @@ export function reviewStatement(statement: ParsedStatement, data: VaultData, { h
     account: updated,
     accountIsNew: !existing,
     alreadyImported:
-      batches.find((other) => other.from === statement.from && other.to === statement.to && (other.fileHash === hash || batch.added + batch.matched === 0)) ?? null,
+      batches.find(
+        (other) => !!other.download === !!statement.download && other.from === statement.from && other.to === statement.to && (other.fileHash === hash || batch.added + batch.matched === 0),
+      ) ?? null,
     lines,
     added: batch.added,
     known: batch.duplicates,
@@ -367,25 +464,34 @@ const factsOf = ({ last4, apr, creditLimit, minPayment, dueDate }: ParsedStateme
   ...(minPayment && dueDate && { minPayment, dueDate }),
 });
 
+/** The day a file's closing balance is from. */
+const closedOn = ({ to, asOf }: Pick<ImportBatch, 'to' | 'asOf'>): ISODate => asOf ?? to;
+
 /** Moves the known balance to the end of the statement, unless you typed a newer one. */
 function nextAccount(statement: ParsedStatement, account: Account, known: VaultData | null, at: number): Account {
   const { minPayment, dueDate, ...rest } = factsOf(statement);
   // An older statement doesn't take the place of what the newest one asks.
   const facts: CardFacts = { ...rest, ...(dueDate && dueDate > (account.dueDate ?? '') && { minPayment, dueDate }) };
-  if (known && statement.to <= account.balanceDate) return { ...account, ...facts };
+  const { closing, download } = statement;
+  const day = closedOn(statement);
+  // You can type a balance on the day a statement ends, and it's newer. On the day of a download, the bank knows better.
+  // A statement holds its whole last day, and a download only what was there by then.
+  const wins = download ? account.balanceFrom !== 'statement' : account.balanceFrom === 'download';
+  const older = day < account.balanceDate || (day === account.balanceDate && !wins);
+  if (closing === null || (known && older)) return { ...account, ...facts };
   return {
     ...account,
     ...facts,
-    balance: statement.closing,
-    balanceDate: statement.to,
+    balance: closing,
+    balanceDate: day,
     balanceAt: at,
-    balanceFrom: 'statement',
-    ...(statement.type === 'card' && { carried: carriedAt(statement, known && account, known) }),
+    balanceFrom: download ? 'download' : 'statement',
+    ...(statement.type === 'card' && { carried: carriedAt({ closing, to: day }, known && account, known) }),
   };
 }
 
 /** The old debt in what a card statement ends on: the rest is purchases made since `before`. All of it when nothing is known from before. */
-function carriedAt({ closing, to }: Pick<ParsedStatement, 'closing' | 'to'>, before: Account | null, data: VaultData | null): Cents {
+function carriedAt({ closing, to }: { closing: Cents; to: ISODate }, before: Account | null, data: VaultData | null): Cents {
   const owed = Math.max(0, -closing);
   if (!before || !data) return owed;
   const txs = [...data.transaction.values()];
@@ -393,9 +499,15 @@ function carriedAt({ closing, to }: Pick<ParsedStatement, 'closing' | 'to'>, bef
   return Math.max(0, Math.min(owed, cardState(before, txs, { plannedPayments: planned, until: to }).carried));
 }
 
+/** The balances a file prints, each with its day. */
+const printed = ({ from, to, asOf, opening, closing }: Pick<ImportBatch, 'from' | 'to' | 'asOf' | 'opening' | 'closing'>): [ISODate, Cents][] => [
+  ...(opening === null ? [] : [[addDays(from, -1), opening] as [ISODate, Cents]]),
+  ...(closing === null ? [] : [[closedOn({ to, asOf }), closing] as [ISODate, Cents]]),
+];
+
 function snapshotsOf(statement: ParsedStatement, accountId: string): BalanceSnapshot[] {
   const at = (date: ISODate, cents: Cents): BalanceSnapshot => ({ id: `${accountId}:${date}`, accountId, date, cents, from: 'statement' });
-  return [at(addDays(statement.from, -1), statement.opening), at(statement.to, statement.closing)];
+  return printed(statement).map(([date, cents]) => at(date, cents));
 }
 
 function cardBill(statement: ParsedStatement, card: Account, old: Recurring | undefined, accounts: Iterable<Account>, at: number): Recurring | null {
@@ -435,20 +547,38 @@ export function saveReview({ changes, batch, bill, billBefore }: StatementReview
 /** Whether you left a bill the way it was. Confirming a balance only adds what went out. */
 const same = (a: Recurring | null | undefined, b: Recurring | null | undefined): boolean => JSON.stringify(a && { ...a, settled: undefined }) === JSON.stringify(b && { ...b, settled: undefined });
 
-export interface StatementFile {
+/** One account in a file you picked. */
+export type BankFile = {
+  key: string;
   hash: string;
-  statement: ParsedStatement;
+  /** The id of the account it starts, if it does. It stays the same each time the file is looked at. */
+  newAccount: Id;
+} & ({ statement: ParsedStatement } | { download: Download });
+/** What you said about files, by their key. */
+export type Said = ReadonlyMap<string, Choice>;
+
+export interface FileReview extends Pick<Placed, 'ask' | 'account' | 'choices' | 'canBeNew' | 'stranger' | 'sample'> {
+  key: string;
+  file: BankFile;
+  /** Null while the app needs something from you. */
+  review: StatementReview | null;
 }
 
-/** Reviews several statements at once, oldest first, each one knowing what the ones before it would add. */
-export function reviewAll(files: readonly StatementFile[], data: VaultData, { at, withBill = true }: { at: number; withBill?: boolean }): StatementReview[] {
+const newest = (file: BankFile): ISODate => ('statement' in file ? file.statement : file.download).to;
+
+/** Reviews several files at once, oldest first, each one knowing what the ones before it would add. */
+export function reviewFiles(files: readonly BankFile[], data: VaultData, { at, withBill = true, said }: { at: number; withBill?: boolean; said?: Said }): FileReview[] {
   let state = data;
   return [...files]
-    .sort((a, b) => (a.statement.to < b.statement.to ? -1 : a.statement.to > b.statement.to ? 1 : 0))
-    .map(({ hash, statement }) => {
-      const review = reviewStatement(statement, state, { hash, at });
+    .sort((a, b) => (newest(a) < newest(b) ? -1 : newest(a) > newest(b) ? 1 : 0))
+    .map((file) => {
+      const { key, hash, newAccount } = file;
+      const placed: Placed = 'statement' in file ? { statement: file.statement, ask: null, choices: [], canBeNew: false, stranger: false } : place(file.download, state, said?.get(key));
+      const { statement, ...rest } = placed;
+      if (!statement) return { ...rest, key, file, review: null };
+      const review = reviewStatement(statement, state, { hash, at, newAccount, ...('download' in file && { into: placed.account ?? null }) });
       state = applyChanges(state, saveReview(review, { withBill }));
-      return review;
+      return { ...rest, key, file, review };
     });
 }
 
@@ -486,22 +616,67 @@ function stillFor(data: VaultData, typed: Transaction): Transaction {
   return { ...typed, goal: isSame ? typed.goal : goal, since: now.since };
 }
 
-/** "Not tracked" money the way an older version kept it with a statement, without what got a name since. */
-function sinceThen(data: VaultData, gap: Transaction): Transaction {
-  const named = [...data.transaction.values()].flatMap(({ explains }) => (explains?.gap.id === gap.id ? explains.cents : []));
-  return { ...gap, cents: gap.cents - sum(named) };
+/** How much of some "not tracked" money a statement explained, the way an older version kept it: how it was before. */
+function explainedBy(data: VaultData, gap: Transaction): Explained {
+  const since = [...data.transaction.values()].flatMap(({ explains }) => (explains?.gap.id === gap.id ? explains.cents : []));
+  const others = [...data.import.values()].map((batch) => inBatch(batch, gap));
+  return { gap, cents: gap.cents - (data.transaction.get(gap.id)?.cents ?? 0) - sum(since) - sum(others) };
+}
+
+/** Money that lost its name with one file, for the files that are left: each explains what its own lines can. */
+function stillExplained(data: VaultData, id: Id): Change[] {
+  const open = data.transaction.get(id);
+  const account = open && data.account.get(open.accountId);
+  if (!open || !account) return [];
+  const files = [...data.import.values()].filter(({ accountId, at }) => accountId === account.id && at > open.createdAt).sort((a, b) => a.at - b.at || (a.to < b.to ? -1 : 1));
+  const mine = [...data.transaction.values()].filter(({ accountId }) => accountId === account.id);
+  const bills = linkRepeats(mine, [...data.recurring.values()]);
+  // What you had typed was never part of it.
+  const typed = new Set(files.flatMap(({ replaced }) => replaced.map((tx) => tx.id)));
+  const lines = mine.filter((tx) => tx.kind === open.kind && tx.date > (open.since ?? open.date) && tx.date <= gapEnd(open, account) && tx.createdAt > open.createdAt && !typed.has(tx.id) && !bills.has(tx.id));
+  return chain(
+    data,
+    ...files.map((file) => (now: VaultData): Change[] => {
+      const gap = now.transaction.get(id);
+      const more = sum(lines.filter(({ importId }) => importId === file.id).map(({ cents }) => cents)) - inBatch(file, open);
+      if (!gap || !more || more > 0 !== gap.cents > 0) return [];
+      const left = shrinkGap(gap, more);
+      const cents = inBatch(file, gap) + gap.cents - (left?.cents ?? 0);
+      return [left ? put('transaction', left) : drop('transaction', id), put('import', { ...now.import.get(file.id)!, gaps: [...(file.gaps ?? []).filter((one) => one.gap.id !== id), { gap, cents }] })];
+    }),
+  );
 }
 
 function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
   const batch = data.import.get(id);
   if (!batch) return [];
   const changes: Change[] = [drop('import', id)];
-  const gone = [...data.transaction.values()].filter((tx) => tx.importId === id);
-  const own = gone.filter((tx) => !batch.replaced.some((one) => one.id === tx.id));
-  const itsOwn = [...own.map((tx) => drop('transaction', tx.id)), ...unmoved(data, own)];
-  changes.push(...gone.map((tx) => drop('transaction', tx.id)), ...itsOwn);
-
   const others = [...data.import.values()].filter((other) => other.id !== id && other.accountId === batch.accountId);
+
+  // A line stays as long as one of its files does. The next one that has it takes it over.
+  const origins = originsOf([...data.transaction.values()], [batch, ...others]);
+  const kept = new Map<Id, ImportBatch>();
+  const gone: Transaction[] = [];
+  for (const tx of data.transaction.values()) {
+    const files = origins.get(tx.id) ?? [];
+    const left = files.filter((origin) => origin.batch.id !== id);
+    if (tx.importId === id && !left.length) gone.push(tx);
+    if (left.length === files.length || !left.length) continue;
+    const { batch: next, key } = left.find((origin) => origin.batch.id === tx.importId) ?? left[0]!;
+    if (tx.importId === id) kept.set(tx.id, next);
+    changes.push(put('transaction', { ...settled(tx, left), importId: next.id, bankKey: key }));
+  }
+  // Cash from a machine that stays here also stays in the wallet.
+  const machine = [...kept].map(([txId, next]) => ({ tx: data.transaction.get(txId)!, next })).filter(({ tx }) => tx.merchant === 'cash-out');
+  for (const tx of gone) {
+    const at = machine.findIndex((out) => tx.accountId !== batch.accountId && tx.cents === -out.tx.cents);
+    if (at < 0) changes.push(drop('transaction', tx.id));
+    else changes.push(put('transaction', { ...tx, importId: machine.splice(at, 1)[0]!.next.id }));
+  }
+  const own = gone.filter((tx) => tx.accountId === batch.accountId && !batch.replaced.some((one) => one.id === tx.id));
+  const itsOwn = [...own.map((tx) => drop('transaction', tx.id)), ...unmoved(data, own)];
+  changes.push(...itsOwn);
+
   // Its card payment goes too, unless you or a newer statement changed it since.
   const { before: billBefore = null, after: billAfter } = batch.bill ?? {};
   const billNow = billAfter && data.recurring.get(billAfter.id);
@@ -509,7 +684,8 @@ function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
 
   const newer = others.filter((other) => other.at > batch.at || (other.at === batch.at && other.to >= batch.to)).sort((a, b) => a.at - b.at || (a.to < b.to ? -1 : 1));
   const found = batch.accountBefore;
-  const leftByThis = (account: Account | null) => account?.balanceFrom === 'statement' && account.balanceDate === batch.to;
+  const leftByThis = (account: Account | null) =>
+    batch.closing !== null && account?.balanceFrom === (batch.download ? 'download' : 'statement') && account.balanceDate === closedOn(batch);
   /** The account without what this statement said. Its number and rate go too, unless a newer one repeated them. */
   const without = (account: Account | null, next: boolean, among: readonly ImportBatch[]): Account | null => {
     const left = leftByThis(account) ? found : account;
@@ -519,41 +695,65 @@ function withoutImport({ id }: ImportBatch, data: VaultData): Change[] {
 
   // Newer ones remember how this one left things. From now on they remember how things were before it.
   const before = new Map(batch.replaced.map((tx) => [tx.id, tx]));
-  newer.forEach((other, i) => {
-    const replaced = other.replaced.map((tx) => {
-      const first = before.get(tx.id) ?? tx;
+  for (const other of others) {
+    const place = newer.indexOf(other);
+    const taken = [...kept].filter(([, next]) => next === other).map(([txId]) => txId);
+    if (place < 0 && !taken.length) continue;
+    const first = (tx: Transaction): Transaction => {
+      const was = before.get(tx.id) ?? tx;
       before.delete(tx.id);
-      return first;
-    });
+      return was;
+    };
+    const replaced = place < 0 ? other.replaced : other.replaced.map(first);
+    // What you typed for a line that stays only comes back once its last file goes.
+    const waiting = taken.flatMap((txId) => before.get(txId) ?? []).map(first);
     const bill = billAfter && same(other.bill?.before, billAfter) ? { ...other.bill!, before: billBefore } : other.bill;
-    changes.push(put('import', { ...other, replaced, accountBefore: without(other.accountBefore, i === 0, others.filter(({ at }) => at < other.at)), ...(bill && { bill }) }));
-  });
+    changes.push(
+      put('import', {
+        ...other,
+        replaced: [...replaced, ...waiting],
+        ...(taken.length && { also: other.also?.filter((line) => !taken.includes(line.id)) }),
+        ...(place >= 0 && { accountBefore: without(other.accountBefore, place === 0, others.filter(({ at }) => at < other.at)) }),
+        ...(bill && { bill }),
+      }),
+    );
+  }
   let priced = applyChanges(data, itsOwn);
-  for (const tx of cheaperFirst([...before.values()], data)) {
+  for (const tx of cheaperFirst([...before.values()].filter(({ source }) => source !== 'adjustment'), data)) {
     if (!data.account.has(tx.accountId)) continue;
-    const back = put('transaction', tx.source === 'adjustment' ? sinceThen(data, tx) : stillFor(priced, tx));
+    const back = put('transaction', stillFor(priced, tx));
     priced = applyChanges(priced, [back]);
     changes.push(back);
   }
-  const now = applyChanges(data, changes);
-  changes.push(...chain(now, ...(batch.gaps ?? []).map((one) => (then: VaultData) => unnamed(then, one))));
+  const unexplained = [...(batch.gaps ?? []), ...[...before.values()].filter(({ source }) => source === 'adjustment').map((gap) => explainedBy(data, gap))];
+  changes.push(...chain(applyChanges(data, changes), ...unexplained.flatMap((one) => [(then: VaultData) => unnamed(then, one), (then: VaultData) => stillExplained(then, one.gap.id)])));
 
-  for (const date of [addDays(batch.from, -1), batch.to]) {
+  // Statements last: they know better than a download of the same day.
+  const stillPrinted = new Map([...others].sort((a, b) => Number(!!b.download) - Number(!!a.download)).flatMap(printed));
+  for (const [date] of printed(batch)) {
     const snapshot = data.snapshot.get(`${batch.accountId}:${date}`);
-    const stillUsed = others.some((other) => other.to === date || addDays(other.from, -1) === date);
-    if (snapshot?.from === 'statement' && !stillUsed) changes.push(drop('snapshot', snapshot.id));
+    if (snapshot?.from !== 'statement') continue;
+    const cents = stillPrinted.get(date);
+    if (cents === undefined) changes.push(drop('snapshot', snapshot.id));
+    else if (cents !== snapshot.cents) changes.push(put('snapshot', { ...snapshot, cents }));
   }
 
   const account = data.account.get(batch.accountId);
   if (!account) return changes;
   let back = without(account, !newer.length, others);
-  // When its balance came from this statement, it goes back to the newest one that's left, one statement after the other.
+  // When its balance came from this statement, it goes back to the newest one that's left, one file after the other.
   const left = applyChanges(data, changes);
-  for (const other of leftByThis(account) ? [...others].sort((a, b) => (a.to < b.to ? -1 : 1)) : []) {
-    const { to, closing, at } = other;
-    if (back && back.balanceDate >= to) continue;
-    back = { ...account, ...factsWithout(batch, account, others), balance: closing, balanceDate: to, balanceAt: at, ...(account.type === 'card' && { carried: carriedAt(other, back, left) }) };
+  const inOrder = [...others].sort((a, b) => (closedOn(a) < closedOn(b) ? -1 : closedOn(a) > closedOn(b) ? 1 : Number(!!b.download) - Number(!!a.download)));
+  for (const other of leftByThis(account) ? inOrder : []) {
+    const { closing, at, download } = other;
+    const to = closedOn(other);
+    if (closing === null) continue;
+    if (back && (back.balanceDate > to || (back.balanceDate === to && (download || back.balanceFrom !== 'download')))) continue;
+    const balanceFrom = download ? 'download' : 'statement';
+    back = { ...account, ...factsWithout(batch, account, others), balance: closing, balanceDate: to, balanceAt: at, balanceFrom, ...(account.type === 'card' && { carried: carriedAt({ closing, to }, back, left) }) };
   }
+  // An account that files started goes with the last of them, unless its balance is yours.
+  if (!found && !others.length && account.balanceFrom !== 'you') back = null;
   if (back) return back === account ? changes : [...changes, put('account', { ...back, name: account.name, spendable: account.spendable })];
   const inUse = [...applyChanges(data, changes).transaction.values()].some((tx) => tx.accountId === account.id);
   return inUse ? changes : chain(data, () => changes, (rest) => deleteAccount(rest, account.id));

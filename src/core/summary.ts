@@ -49,6 +49,8 @@ export interface RepeatView {
   lastPaid: Transaction | null;
   /** It should have been on your statements since this day, but wasn't. */
   missingSince: ISODate | null;
+  /** The last payment, and what it was for a date like that before. */
+  latest: { tx: Transaction; due: ISODate; usual: Cents } | null;
 }
 
 /** A card with old debt, or a loan. */
@@ -202,7 +204,7 @@ export function summarize(data: VaultData, today: ISODate): Summary {
   /** What the statement asks for a date that counts from `until`, on top of the purchases you'll pay anyway and what was paid since it came. */
   const askedFor = ({ id, type, minPayment, dueDate }: Account, repeat: Recurring, due: ISODate, fresh = 0, until = due): Cents => {
     if (type !== 'card' || !minPayment || !dueDate || Math.abs(diffDays(due, dueDate)) > 15) return 0;
-    const closed = batches.filter(({ accountId, to }) => accountId === id && to < dueDate).map(({ to }) => to).sort().at(-1) ?? addDays(dueDate, -21);
+    const closed = batches.filter(({ accountId, to, download }) => !download && accountId === id && to < dueDate).map(({ to }) => to).sort().at(-1) ?? addDays(dueDate, -21);
     // One payment brings it: the last one before that day, or else the first one after it. Moving the next one doesn't change which one it was.
     const terms = onDay(repeat, due);
     const dates = occurrences(terms, [addDays(closed, 1), addDays(dueDate, -15)].reduce(maxDate, terms.anchor), addDays(dueDate, 15)).filter((date) => date > today || paidOn(repeat, date) || statusOf(repeat, date) !== 'missing');
@@ -530,16 +532,18 @@ export function summarize(data: VaultData, today: ISODate): Summary {
     since: [...txs.map(({ date }) => date), ...batches.map(({ from }) => from)].reduce(minDate, today),
     repeats: repeats
       .map((repeat): RepeatView => {
-        const lastPaid = matchesOf.get(repeat.id)!.map(({ tx }) => tx).sort(newestFirst)[0] ?? null;
+        const last = [...matchesOf.get(repeat.id)!].sort((a, b) => newestFirst(a.tx, b.tx))[0];
+        const lastPaid = last?.tx ?? null;
+        const latest = last ? { tx: last.tx, due: last.due, usual: amountOf(repeat, last.due) } : null;
         const debt = debtFor(repeat);
         if (debt) {
           const left = debt.payoff?.payments ?? [];
           const yearly = sum(left.filter(({ date }) => date <= addDays(today, 365)).map(({ cents }) => cents));
-          return { repeat, cents: left[0]?.cents ?? 0, next: left[0]?.date ?? null, yearly, lastPaid, missingSince: missingSince(repeat) };
+          return { repeat, cents: left[0]?.cents ?? 0, next: left[0]?.date ?? null, yearly, lastPaid, latest, missingSince: missingSince(repeat) };
         }
         let next = nextOccurrence(repeat, maxDate(today, repeat.anchor));
         while (paidOn(repeat, next)) next = nextOccurrence(repeat, addDays(next, 1));
-        return { repeat, cents: amountOf(repeat), next, yearly: yearlyTotal(amountOf(repeat), repeat.cadence), lastPaid, missingSince: missingSince(repeat) };
+        return { repeat, cents: amountOf(repeat), next, yearly: yearlyTotal(amountOf(repeat), repeat.cadence), lastPaid, latest, missingSince: missingSince(repeat) };
       })
       .sort((a, b) => (a.next === b.next ? b.cents - a.cents : (a.next ?? '9') < (b.next ?? '9') ? -1 : 1)),
     debts: debts.filter(({ owed }) => owed > 0).sort((a, b) => (b.account.apr ?? 0) - (a.account.apr ?? 0) || b.owed - a.owed),

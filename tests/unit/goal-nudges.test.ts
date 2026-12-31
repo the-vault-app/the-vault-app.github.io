@@ -25,7 +25,8 @@ describe('what Home asks about your goals', () => {
     expect(find(two, 'goals')).toMatchObject({ cents: 3000, goals: [{ goal: { id: 'pc' } }, { goal: { id: 'tires' } }], unsure: false });
     expect(ids(and(two, ...putAway(two, at(SUNDAY))))).toEqual([]);
     expect(ids(and(two, ...skipWeek(two, at(SUNDAY))))).toEqual([]);
-    expect(ids(and(two, ...skipWeek(two, at(SUNDAY))), addDays(FRIDAY, 7))).toEqual(['check']);
+    // The bank's file is a week behind by then, and it brings the balance too.
+    expect(ids(and(two, ...skipWeek(two, at(SUNDAY))), addDays(FRIDAY, 7))).toEqual(['fetch']);
   });
 
   test('after the balances are checked, and after the pay is in', () => {

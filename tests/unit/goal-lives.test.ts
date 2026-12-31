@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { addDays, type ISODate, weekStartOf } from '../../src/core/dates';
+import { addDays, type ISODate, maxDate, weekStartOf } from '../../src/core/dates';
 import { bankFor, mayHaveFelt } from '../../src/core/goals';
 import { sum } from '../../src/core/money';
 import { type Summary, summarize } from '../../src/core/summary';
@@ -21,8 +21,10 @@ const random = (seed: number) => () => {
 };
 
 interface Line { place: string; date: ISODate; cents: number; type: string; text: string; at: number; told: boolean; tx?: string }
+/** A statement holds whole days. A download only has what was there when you took it. */
+interface Read { place: string; id: string; from: ISODate; to: ISODate; at: number; download: boolean }
 
-function live(seed: number, days = 120): string[] {
+function live(seed: number, { days = 120, downloads = false } = {}): string[] {
   const next = random(seed * 7919);
   const pick = <T,>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
   const cents = (from: number, to: number) => from + Math.floor(next() * (to - from));
@@ -55,9 +57,14 @@ function live(seed: number, days = 120): string[] {
   /** Accounts you still have. One closes along the way in half of the lives. */
   let open = ['chq', 'bmo', 'card'];
   const closes = next() < 0.5 ? { on: addDays(FRIDAY, cents(20, 90)), place: pick(open) } : null;
-  /** Every statement still in the app, the newest last, and how far the one before it went. */
-  const read: { place: string; id: string; before: ISODate }[] = [];
+  /** Every file still in the app, the newest last. */
+  let read: Read[] = [];
+  const newestOf = (place: string, files: readonly Read[]) => files.filter((file) => file.place === place).map(({ to }) => to).reduce(maxDate, FRIDAY);
   const readTo: Record<string, ISODate> = { chq: FRIDAY, bmo: FRIDAY, card: FRIDAY };
+  /** Statements follow each other, whatever you downloaded in between. */
+  const printedTo: Record<string, ISODate> = { ...readTo };
+  const has = (file: Read, line: Line) => file.place === line.place && file.from <= line.date && line.date <= file.to && line.at < file.at;
+  const isRead = (line: Line) => read.some((file) => has(file, line));
   const holds: Record<string, number> = Object.fromEntries([...data.goal.values()].map(({ id, saved }) => [id, saved]));
   /** Bought from the bank, while the money for it is still in the TFSA. */
   const behind: Record<string, number> = {};
@@ -70,7 +77,7 @@ function live(seed: number, days = 120): string[] {
     lines.push(line);
     return line;
   };
-  const isKnown = (line: Line) => line.told || line.date <= readTo[line.place]! || line.at < (typedAt[line.place] ?? 0);
+  const isKnown = (line: Line) => line.told || isRead(line) || line.at < (typedAt[line.place] ?? 0);
   const should = (place: string) => opening[place]! + sum(lines.filter((line) => line.place === place && isKnown(line)).map((line) => line.cents));
 
   const shown = (s: Summary) => JSON.stringify([s.accounts.map(({ balance }) => balance), s.goals.map((view) => [view.holds, view.toMove, view.bought]), s.money.available]);
@@ -112,12 +119,25 @@ function live(seed: number, days = 120): string[] {
   const untracked = () => sum([...data.transaction.values()].filter(({ source }) => source === 'adjustment').map((tx) => tx.cents));
   const statement = (place: string, to: ISODate): ParsedStatement => {
     const at = (day: ISODate) => opening[place]! + sum(lines.filter((line) => line.place === place && line.date <= day).map((line) => line.cents));
-    const from = addDays(readTo[place]!, 1);
+    const from = addDays(printedTo[place]!, 1);
     const mine = lines.filter((line) => line.place === place && line.date >= from && line.date <= to).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.at - b.at));
     return {
-      bank: place === 'bmo' ? 'bmo' : 'scotia', type: place === 'card' ? 'card' : 'chequing', last4: { chq: '1111', bmo: '3333', card: '2222' }[place]!, from, to, opening: at(readTo[place]!), closing: at(to), offBy: 0,
+      bank: place === 'bmo' ? 'bmo' : 'scotia', type: place === 'card' ? 'card' : 'chequing', last4: { chq: '1111', bmo: '3333', card: '2222' }[place]!, from, to, opening: at(printedTo[place]!), closing: at(to), offBy: 0,
       lines: mine.map(({ date, cents: amount, type, text }) => ({ date, cents: amount, type, text, ...(place === 'card' && { posted: date }) })),
     } as ParsedStatement;
+  };
+  /** From the start of this period, or later when you had the days before. A card's has no balance in it. */
+  const download = (place: string, to: ISODate): ParsedStatement => {
+    const from = addDays(next() < 0.5 ? printedTo[place]! : readTo[place]!, 1 - cents(0, 6));
+    const file = { ...statement(place, to), from, download: true as const };
+    const mine = lines.filter((line) => line.place === place && line.date > FRIDAY && line.date >= from && line.date <= to).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.at - b.at));
+    const at = (day: ISODate) => opening[place]! + sum(lines.filter((line) => line.place === place && line.date <= day).map((line) => line.cents));
+    return { ...file, ...(place === 'card' ? { opening: null, closing: null } : { opening: at(addDays(from, -1)), closing: at(to) }), lines: mine.map(({ date, cents: amount, type, text }) => ({ date, cents: amount, type, text })) };
+  };
+  /** Without this one, the others still have every line up to the last one they have. */
+  const canGo = (file: Read) => {
+    const left = read.filter((one) => one !== file);
+    return lines.every((line) => !left.some((one) => one.place === line.place && line.date <= one.to && line.at < one.at) || left.some((one) => has(one, line)));
   };
 
   for (let i = 1; i < days && !wrong.length; i++) {
@@ -145,7 +165,7 @@ function live(seed: number, days = 120): string[] {
     if (closes && today >= closes.on && open.length === 3 && !moved && !returning) {
       const { place } = closes;
       open = open.filter((one) => one !== place);
-      for (const { id } of read.filter((one) => one.place === place)) read.splice(read.findIndex((one) => one.id === id), 1);
+      read = read.filter((one) => one.place !== place);
       apply(deleteAccount(data, place, { today }), `closed ${place}`);
       continue;
     }
@@ -215,12 +235,16 @@ function live(seed: number, days = 120): string[] {
       }
     } else if (extra < 0.12) {
       // A statement taken out again, long after.
-      const last = read.findLast(({ place }) => place === pick(open));
-      const own = last && [...data.transaction.values()].filter(({ importId }) => importId === last.id);
-      if (last && last === read.findLast(({ place }) => place === last.place) && !own!.some((tx) => tx.goal?.with)) {
-        read.splice(read.indexOf(last), 1);
-        readTo[last.place] = last.before;
-        apply(undoImport(data.import.get(last.id)!, data), `took out the statement of ${last.place} after ${last.before}`);
+      const some = read.filter(({ place, download: isDownload }, i) => open.includes(place) && (downloads || i === read.findLastIndex((one) => one.place === place && !isDownload)));
+      const file = some.length ? pick(some) : undefined;
+      const left = read.filter((one) => one !== file);
+      const isLast = file && !read.some((one) => one !== file && !one.download && !file.download && one.place === file.place && one.to > file.to);
+      const own = [...data.transaction.values()].filter(({ importId, date }) => importId === file?.id && !left.some((one) => one.place === file!.place && one.from <= date && date <= one.to));
+      if (file && isLast && canGo(file) && !own.some((tx) => tx.goal?.with)) {
+        read = left;
+        readTo[file.place] = newestOf(file.place, read);
+        if (!file.download) printedTo[file.place] = newestOf(file.place, read.filter((one) => !one.download));
+        apply(undoImport(data.import.get(file.id)!, data), `took out the ${file.download ? 'download' : 'statement'} of ${file.place}, ${file.from} to ${file.to}`);
       }
     } else if (extra < 0.15) {
       // Another price than you typed first, before any balance or statement had the real one.
@@ -457,14 +481,18 @@ function live(seed: number, days = 120): string[] {
       }
     } else {
       const place = isWaiting ? moved!.bank : pick(open);
-      const to = addDays(today, isWaiting ? -1 : -cents(1, 5));
-      if (to > readTo[place]!) {
-        const review = reviewStatement(statement(place, to), data, { hash: `${place}${to}`, at: tick() });
+      const isDownload = downloads && next() < 0.7;
+      const to = addDays(today, isDownload ? -cents(0, 3) : isWaiting ? -1 : -cents(1, 5));
+      // Without a balance, nobody can tell if what the bank shows for the day you typed yours was in it.
+      const isUnclear = isDownload && place === 'card' && lines.some((one) => one.place === place && !one.told && one.date === typedOn[place] && one.at > typedAt[place]!);
+      if (to > (isDownload ? readTo : printedTo)[place]! && !isUnclear) {
+        const what = isDownload ? 'download' : 'statement';
+        const review = reviewStatement(isDownload ? download(place, to) : statement(place, to), data, { hash: `${place}${to}`, at: tick() });
         const saved = and(data, ...saveReview(review));
         data = and(saved, ...undoImport(review.batch, saved));
-        if (shown(summarize(data, today)) !== shown(before)) say(`a statement of ${place} left something behind: ${shown(before)} became ${shown(summarize(data, today))}`);
+        if (shown(summarize(data, today)) !== shown(before)) say(`a ${what} of ${place} left something behind: ${shown(before)} became ${shown(summarize(data, today))}`);
         // Said late, or never mind: the same with the statement in between as without it.
-        const isOpen = (one: Line) => one.place === place && one.date > to && one.date !== typedOn[place];
+        const isOpen = (one: Line) => one.place === place && one.date > maxDate(to, readTo[place]!) && one.date !== typedOn[place];
         const late = lines.find((one) => isOpen(one) && !one.told && !one.type);
         const typed = lines.find((one) => isOpen(one) && one.tx && data.transaction.get(one.tx)?.source === 'quick');
         const ways: ((from: VaultData) => Change[])[] = [
@@ -474,13 +502,14 @@ function live(seed: number, days = 120): string[] {
         for (const [i, way] of ways.entries()) {
           const [plain, around] = [data, saved].map((d) => and(d, ...way(d)));
           const [then, now] = [plain!, and(around!, ...undoImport(around!.import.get(review.batch.id)!, around!))].map((one) => all(one, today));
-          if (then !== now) say(`${today} way ${i} with a statement of ${place} to ${to} in between: ${then} became ${now}`);
+          if (then !== now) say(`${today} way ${i} with a ${what} of ${place} to ${to} in between: ${then} became ${now}`);
         }
         data = saved;
-        read.push({ place, id: review.batch.id, before: readTo[place]! });
-        readTo[place] = to;
-        steps.push(`${today} statement of ${place} to ${to}`);
-        check(today, `with the statement of ${place}`);
+        read.push({ place, id: review.batch.id, from: review.batch.from, to, at: review.batch.at, download: isDownload });
+        readTo[place] = newestOf(place, read);
+        if (!isDownload) printedTo[place] = to;
+        steps.push(`${today} ${what} of ${place}, ${review.batch.from} to ${to}`);
+        check(today, `with the ${what} of ${place}`);
       }
     }
 
@@ -497,9 +526,11 @@ function live(seed: number, days = 120): string[] {
   // At the end: every last line of the bank, in any order. Then the goals give their money back.
   const end = addDays(FRIDAY, days);
   for (const { place } of open.map((place) => ({ place, at: next() })).sort((a, b) => a.at - b.at)) {
-    if (wrong.length || readTo[place]! >= addDays(end, -1)) continue;
+    if (wrong.length || printedTo[place]! >= addDays(end, -1)) continue;
     const to = addDays(end, -1);
-    data = and(data, ...saveReview(reviewStatement(statement(place, to), data, { hash: `${place}end`, at: tick() })));
+    const review = reviewStatement(statement(place, to), data, { hash: `${place}end`, at: tick() });
+    data = and(data, ...saveReview(review));
+    read.push({ place, id: review.batch.id, from: review.batch.from, to, at: review.batch.at, download: false });
     readTo[place] = to;
     check(to, `at the end, with ${place}`);
   }
@@ -528,7 +559,7 @@ function live(seed: number, days = 120): string[] {
   return wrong;
 
   function isKnownByStatement(line: Line) {
-    return line.date <= readTo[line.place]!;
+    return isRead(line);
   }
 }
 
@@ -537,6 +568,12 @@ describe('saving for something, next to a bank with its own books', () => {
   test('not a cent is lost or counted twice', { timeout: 200_000 }, () => {
     const wrong: string[] = [];
     for (let seed = FIRST; seed <= LAST; seed++) wrong.push(...live(seed));
+    expect(wrong.slice(0, Number(process.env.SHOW ?? 6)), `${wrong.length} wrong`).toEqual([]);
+  });
+
+  test('also with a download in between, now and then', { timeout: 200_000 }, () => {
+    const wrong: string[] = [];
+    for (let seed = FIRST; seed <= LAST; seed++) wrong.push(...live(seed, { downloads: true }));
     expect(wrong.slice(0, Number(process.env.SHOW ?? 6)), `${wrong.length} wrong`).toEqual([]);
   });
 });

@@ -251,13 +251,13 @@ describe('found by the random lives after that', () => {
   test('a purchase the balance expected goes, after a statement explained the rest', () => {
     const start = type(spend(world(plan, chq()), 2, 2000), 3, 94000);
     const gone = (data: VaultData) => and(data, ...deleteTransaction(data, typed(data, -2000)[0]!.id));
-    const less = (data: VaultData) => and(data, ...editTransaction(data, typed(data, -2000)[0]!.id, { cents: -500 }));
-    expect([untracked(gone(start)), untracked(less(start))]).toEqual([[-6000], [-5500]]);
+    const less = (data: VaultData) => and(data, ...editTransaction(data, typed(data, -2000)[0]!.id, { cents: -600 }));
+    expect([untracked(gone(start)), untracked(less(start))]).toEqual([[-6000], [-5400]]);
     const data = read(start, 1, 1, 100000, [shop(1, -4000)]);
     expect(untracked(data)).toEqual([]);
     const undo = (of: VaultData) => and(of, ...undoImport([...of.import.values()][0]!, of));
-    expect([untracked(gone(data)), untracked(less(data))]).toEqual([[-2000], [-1500]]);
-    expect([untracked(undo(gone(data))), untracked(undo(less(data)))]).toEqual([[-6000], [-5500]]);
+    expect([untracked(gone(data)), untracked(less(data))]).toEqual([[-2000], [-1400]]);
+    expect([untracked(undo(gone(data))), untracked(undo(less(data)))]).toEqual([[-6000], [-5400]]);
   });
 
   test('a goal with a price is bought, and wasn’t: what an account you closed had paid doesn’t make it bought', () => {

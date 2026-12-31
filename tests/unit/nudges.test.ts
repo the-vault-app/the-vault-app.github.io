@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { nudges } from '../../src/core/nudges';
+import { bankDays, nudges } from '../../src/core/nudges';
 import { summarize } from '../../src/core/summary';
-import type { Change } from '../../src/data/model';
+import { type Change, type ImportBatch, put } from '../../src/data/model';
 import { account, batch, FRIDAY, repeat, settings, tx, world } from '../fixtures/world';
 
 const MONDAY = '2030-11-04';
@@ -23,8 +23,43 @@ describe('what Home asks about', () => {
   });
 
   test('a new week asks to check the balances, once', () => {
-    expect(ids('2030-11-08', settings(calm), account(), batch('2030-10-01', '2030-10-31'))).toEqual(['check']);
-    expect(ids('2030-11-08', settings({ ...calm, checkedWeek: '2030-11-08' }), account(), batch('2030-10-01', '2030-10-31'))).toEqual([]);
+    expect(ids('2030-11-08', settings(calm), account(), batch('2030-10-01', '2030-11-05'))).toEqual(['check']);
+    expect(ids('2030-11-08', settings({ ...calm, checkedWeek: '2030-11-08' }), account(), batch('2030-10-01', '2030-11-05'))).toEqual([]);
+  });
+
+  describe('getting the week from the bank', () => {
+    const at = (day: string) => Date.parse(`${day}T15:00:00`);
+    const got = (from: string, to: string, more: Partial<ImportBatch> = {}) => put('import', { ...(batch(from, to).value as ImportBatch), at: at(to), ...more });
+    const october = got('2030-10-01', '2030-10-31');
+    const known = { balanceDate: '2030-11-08', balanceFrom: 'download' } as const;
+
+    test('comes before the balances, when the last file is getting old', () => {
+      expect(ids('2030-11-08', settings(calm), account(), october)).toEqual(['fetch']);
+      // Two days old is new enough.
+      expect(ids('2030-11-08', settings(calm), account(), october, got('2030-11-01', '2030-11-06', { id: 'b2' }))).toEqual(['check']);
+      expect(ids('2030-11-11', settings({ ...calm, checkedWeek: '2030-11-08' }), account(), october, got('2030-11-01', '2030-11-06', { id: 'b2' }))).toEqual(['fetch']);
+    });
+
+    test('put off until next week, the balances are next', () => {
+      expect(ids('2030-11-08', settings({ ...calm, snoozed: { fetch: '2030-11-15' } }), account(), october)).toEqual(['check']);
+    });
+
+    test('one file this week is enough, even when it stops days ago', () => {
+      expect(ids('2030-11-14', settings({ ...calm, checkedWeek: '2030-11-08' }), account(), october, got('2030-11-01', '2030-11-07', { id: 'b2', at: at('2030-11-09') }))).toEqual([]);
+    });
+
+    test('a file with the balance in it does the balance check too', () => {
+      const file = got('2030-11-01', '2030-11-08', { id: 'b2', download: true });
+      expect(ids('2030-11-08', settings(calm), account(known), file)).toEqual([]);
+      // Not when another account still has an old one. Cash is counted by hand.
+      expect(ids('2030-11-08', settings(calm), account(known), account({ id: 'bmo' }), file)).toEqual(['check']);
+      expect(ids('2030-11-08', settings(calm), account(known), account({ id: 'cash', type: 'cash' }), file)).toEqual([]);
+    });
+
+    test('says how far each account goes, the oldest first, whatever order the files came in', () => {
+      const data = world(account(), account({ id: 'bmo' }), account({ id: 'old', closed: true }), got('2030-11-01', '2030-11-08', { id: 'b2' }), october, got('2030-10-01', '2030-11-02', { id: 'b3', accountId: 'bmo' }), got('2030-01-01', '2030-01-31', { id: 'b4', accountId: 'old' }));
+      expect(bankDays(data).map(({ account: { id }, to }) => [id, to])).toEqual([['bmo', '2030-11-02'], ['chq', '2030-11-08']]);
+    });
   });
 
   test('without any statement, it suggests adding one', () => {

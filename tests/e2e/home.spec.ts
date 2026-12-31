@@ -29,8 +29,8 @@ test('"Later" puts a question away for a few days', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2030-11-23T10:00:00'));
   await page.reload();
   await typePin(page);
-  // A new week is more pressing. This one comes right after.
-  await expect(page.locator(nudge).first()).toContainText(t.nudge.check);
+  // The new week is more pressing. This one comes right after.
+  await expect(page.locator(nudge).first()).toContainText(t.nudge.fetch);
   await expect(ask).toBeVisible();
 });
 
@@ -112,7 +112,8 @@ test('the two small numbers stay right under the big one', async ({ page }) => {
   const above = page.locator('.pair').locator('xpath=preceding-sibling::*[1]');
   // Money to sort and repeats to look at can wait below.
   await expect(page.locator(nudge)).toHaveCount(2);
-  await expect(above).toHaveClass(/hero/);
+  await expect(above).toHaveClass(/fresh-line/);
+  await expect(above.locator('xpath=preceding-sibling::*[1]')).toHaveClass(/hero/);
   // Something that changes the number itself can't.
   await page.clock.setFixedTime(new Date('2030-11-22T10:00:00'));
   await page.reload();

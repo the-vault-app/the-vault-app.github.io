@@ -98,8 +98,8 @@ function merchantOf(raw: string): Pick<Identity, 'name' | 'merchant' | 'category
 const BENEFITS =
   /\b(cnesst|csst|saaq|ramq|rrq|qpp|rqap|qpip|assurance-? ?emploi|employment insurance|revenu quebec|gouv\w*|government|canada (fed|pro|rit|acce|carbon|child|workers|ei)|gst|tps|tvh|solidarite|allocation|retraite quebec|aide sociale|invalidite|disability)\b/;
 const CARD_PAYMENT =
-  /pment crt|(paiement|pmt|pment|payment).{0,24}(carte|crt|visa|mastercard|credit card|card)|(visa|mastercard|credit card|cr\. card).{0,24}(payment|paiement|pmt)/;
-const REVERSED = /redressement|correction|reversal|remboursement|refund|annulation/;
+  /pment crt|carte crd|(paiement|pmt|pment|payment).{0,24}(carte|crt|visa|mastercard|credit card|card)|(visa|mastercard|credit card|cr\. card).{0,24}(payment|paiement|pmt)/;
+const REVERSED = /redressement|correction|reversal|remboursement|refund|annulation|^retour (pdv|point|achat|d'achat)/;
 
 /** Says what a statement line is: who it was, what kind of money, and the likely category. */
 export function identify({ type, text, cents, card }: BankLine): Identity {
@@ -133,7 +133,7 @@ export function identify({ type, text, cents, card }: BankLine): Identity {
   if (/wealthsimple|questrade|\b(celi|tfsa|reer|rrsp)\b/.test(all)) {
     return { ...shop, name: /wealthsimple/.test(all) ? 'Wealthsimple' : shop.name, kind: 'transfer' };
   }
-  if (/\btf \d|\b(online transfer|virement|transfert?)\b/.test(all)) return as(into ? 'transfer-in' : 'transfer-out', 'transfer');
+  if (/\btf \d|\b(online transfer|virement|transfert?|trnsfr)\b/.test(all)) return as(into ? 'transfer-in' : 'transfer-out', 'transfer');
 
   if (!into) {
     if (/\b(gab|guichet|abm|atm|cash withdrawal)\b/.test(all)) return as('cash-out', 'transfer');

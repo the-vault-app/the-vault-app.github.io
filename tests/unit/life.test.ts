@@ -4,7 +4,9 @@ import { nextOccurrence, type Schedule } from '../../src/core/schedule';
 import { summarize } from '../../src/core/summary';
 import { quickAdd, setBalances } from '../../src/data/actions';
 import { applyChanges, type VaultData } from '../../src/data/model';
-import { reviewStatement, saveReview } from '../../src/sources/ingest';
+import { readDownload } from '../../src/sources/download';
+import { type BankFile, reviewFiles, reviewStatement, saveReview } from '../../src/sources/ingest';
+import type { Choice } from '../../src/sources/place';
 import type { ParsedLine, ParsedStatement } from '../../src/sources/types';
 import { account, FRIDAY, makeRepeat, repeat, settings, world } from '../fixtures/world';
 
@@ -19,13 +21,15 @@ type Place = 'chq' | 'card' | 'cash';
 interface Line extends ParsedLine {
   place: Place;
   posted: ISODate;
+  /** The day you bought it. */
+  bought: ISODate;
 }
 
 /** A bank account posts on working days: what you buy on Saturday shows on Monday. */
 const workday = (date: ISODate): ISODate => addDays(date, weekday(date) === 6 ? 2 : weekday(date) === 0 ? 1 : 0);
 
 const PIANO = makeRepeat({ anchor: '2030-11-08' });
-const MUSIC = makeRepeat({ id: 'music', name: 'Music', merchant: 'spotify', accountId: 'card', categoryId: 'subs', cadence: 'monthly', anchor: '2030-11-12', cents: 1264 });
+const MUSIC = makeRepeat({ id: 'music', name: 'Music', merchant: 'spotify', accountId: 'card', categoryId: 'subs', cadence: 'monthly', anchor: '2030-11-12', cents: 1284 });
 const CARD = makeRepeat({ id: 'pay-card', name: '', merchant: 'card-payment', accountId: 'chq', debtId: 'card', cadence: 'monthly', anchor: '2030-11-27', cents: 5000, from: 'you' });
 const START = { chq: 420000, card: -75000, cash: 6000 };
 
@@ -47,11 +51,11 @@ function live(seed: number, days: number, { delays = false } = {}) {
   let wallet = START.cash;
   for (let i = 1; i < days; i++) {
     const date = addDays(FRIDAY, i);
-    if (due(PIANO, date)) lines.push({ place: 'chq', date, posted: date, type: 'Paiement div.', text: 'Pret Zed', cents: -PIANO.cents });
-    if (due(MUSIC, date)) lines.push({ place: 'card', date, posted: date, type: '', text: 'SPOTIFY STOCKHOLM SE', cents: -MUSIC.cents });
+    if (due(PIANO, date)) lines.push({ place: 'chq', bought: date, date, posted: date, type: 'Paiement div.', text: 'Pret Zed', cents: -PIANO.cents });
+    if (due(MUSIC, date)) lines.push({ place: 'card', bought: date, date, posted: date, type: '', text: 'SPOTIFY STOCKHOLM SE', cents: -MUSIC.cents });
     if (due(CARD, date)) {
-      lines.push({ place: 'chq', date, posted: date, type: 'Pment Crt Cr./LDC', text: '', cents: -CARD.cents });
-      lines.push({ place: 'card', date, posted: date, type: '', text: 'SCOTIABANK TRANSIT 10001 MAGOG PQ', cents: CARD.cents });
+      lines.push({ place: 'chq', bought: date, date, posted: date, type: 'Pment Crt Cr./LDC', text: '', cents: -CARD.cents });
+      lines.push({ place: 'card', bought: date, date, posted: date, type: '', text: 'SCOTIABANK TRANSIT 10001 MAGOG PQ', cents: CARD.cents });
     }
     for (let k = Math.floor(next() * 3); k > 0; k--) {
       // Often the same coffee at the same price: only the day tells two of them apart.
@@ -67,16 +71,28 @@ function live(seed: number, days: number, { delays = false } = {}) {
       const text = coffee ? 'Xpos Cafe Truc Magog QCCA' : `Xpos Boutique ${'ABCDEFG'[Math.floor(next() * 7)]} Magog QCCA`;
       bought.push({ date, typed, posted, place, cents, guess });
       // A card statement prints the day you bought it, but holds what was posted by its last day.
-      lines.push({ place, date: place === 'card' ? date : posted, posted, type: place === 'chq' ? 'Achat point de vente' : '', text, cents: -cents });
+      lines.push({ place, bought: date, date: place === 'card' ? date : posted, posted, type: place === 'chq' ? 'Achat point de vente' : '', text, cents: -cents });
     }
   }
   const truth = (place: Place, date: ISODate) => START[place] + lines.filter((l) => l.place === place && l.posted <= date).reduce((a, l) => a + l.cents, 0);
   const statement = (place: 'chq' | 'card', from: ISODate, to: ISODate): ParsedStatement => ({
     bank: 'scotia', type: place === 'chq' ? 'chequing' : 'card', last4: place === 'chq' ? '1111' : '2222', from, to,
     opening: truth(place, addDays(from, -1)), closing: truth(place, to), offBy: 0,
-    lines: lines.filter((l) => l.place === place && l.posted >= from && l.posted <= to).sort((a, b) => (a.date < b.date ? -1 : 1)).map(({ place: _, posted, ...line }) => (place === 'card' ? { ...line, posted } : line)),
+    lines: lines.filter((l) => l.place === place && l.posted >= from && l.posted <= to).sort((a, b) => (a.date < b.date ? -1 : 1)).map(({ place: _, posted, bought: __, ...line }) => (place === 'card' ? { ...line, posted } : line)),
   });
-  return { lines, bought, truth, statement };
+  /** What the bank's website gives on a day: everything posted by then, for the last two weeks, in its own words and by either day. */
+  const download = (place: 'chq' | 'card', on: ISODate, { byPosting, withBalance }: { byPosting: boolean; withBalance: boolean }): ParsedStatement => {
+    const from = addDays(on, -13);
+    const shown = lines
+      .filter((l) => l.place === place && l.posted <= on)
+      .map((l): ParsedLine => ({ date: byPosting ? l.posted : l.bought, type: '', text: `${l.type} ${l.text}`.replace(/Xpos | Magog QCCA/g, '').toUpperCase(), cents: l.cents }))
+      .filter(({ date }) => date >= from);
+    return {
+      download: true, bank: 'scotia', type: place === 'chq' ? 'chequing' : 'card', last4: place === 'chq' ? '1111' : '2222', from, to: on,
+      opening: null, closing: withBalance ? truth(place, on) : null, offBy: null, lines: shown,
+    };
+  };
+  return { lines, bought, truth, statement, download };
 }
 
 const seen = (data: VaultData, today: ISODate) => {
@@ -149,5 +165,73 @@ describe.each([1, 2, 3, 4, 5, 6, 7, 8, 28, 54, 87, 94, 135, 151])('life number %
     expect(seen(data, to)).toMatchObject({ chq: truth('chq', to) + late('chq'), card: truth('card', to) + late('card') });
     // Importing the same days again adds nothing.
     expect(load(data, statement('chq', '2030-11-02', '2030-12-31'), 'again', 3e6).review).toMatchObject({ added: 0, matched: 0 });
+  });
+
+  test('bare tables, two at a time: it asks rather than puts one in the wrong account or the wrong way around', () => {
+    const { lines, truth, statement, download } = live(seed, 100, { delays: true });
+    let data = begin();
+    let asked = 0;
+    for (let i = 1; i < 98; i++) {
+      const today = addDays(FRIDAY, i);
+      if (today === '2030-12-04') data = load(data, statement('chq', '2030-11-02', '2030-11-30'), 'a', 2e6 + i * 10).data;
+      if (today === '2030-12-16') data = load(data, statement('card', '2030-11-02', '2030-12-12'), 'b', 2e6 + i * 10).data;
+      if (weekday(today) !== 5) continue;
+      // Nothing in them says whose they are, and what you buy with the card is above zero.
+      const files = (['chq', 'card'] as const).flatMap((place): BankFile[] => {
+        const rows = download(place, today, { byPosting: true, withBalance: false }).lines;
+        const text = rows.map(({ date, text: words, cents }) => `${date},"${words}",${((place === 'card' ? -cents : cents) / 100).toFixed(2)}`).join('\n');
+        return rows.length ? readDownload(new TextEncoder().encode(`Date,Description,Amount\n${text}`), today).map((found) => ({ key: place, hash: `${place}${i}`, newAccount: `new-${place}`, download: found })) : [];
+      });
+      const said = new Map<string, Choice>();
+      let found = reviewFiles(files, data, { at: 2e6 + i * 10 + 1, said });
+      for (let open = found.find(({ review }) => !review); open; open = found.find(({ review }) => !review)) {
+        asked++;
+        said.set(open.key, open.ask === 'account' ? { accountId: open.key } : { ...said.get(open.key), flip: open.key === 'card' });
+        found = reviewFiles(files, data, { at: 2e6 + i * 10 + 1, said });
+      }
+      expect(found.map(({ key, review }) => [key, review!.account.id])).toEqual(found.map(({ key }) => [key, key]));
+      expect(found.some(({ stranger }) => stranger)).toBe(false);
+      data = applyChanges(data, found.flatMap(({ review }) => saveReview(review!)));
+      expect([...data.transaction.values()].filter((tx) => tx.accountId !== 'cash').length).toBe(lines.filter((l) => l.place !== 'cash' && l.posted <= today).length);
+      expect(seen(data, today)).toMatchObject({ chq: truth('chq', today), card: truth('card', today) });
+    }
+    // Twice for each file the first time, then hardly ever.
+    expect(asked).toBeLessThanOrEqual(6);
+  });
+
+  describe.each([
+    ['by the day of posting', { byPosting: true, withBalance: false }],
+    ['by the day of buying', { byPosting: false, withBalance: false }],
+    ['with the balance', { byPosting: false, withBalance: true }],
+  ])('a download every Friday, %s', (_, how) => {
+    test.each([0, 0.5])('and the statements when they come: everything once, every balance exact (%d typed too)', (share) => {
+      const { lines, bought, truth, statement, download } = live(seed, 100, { delays: true });
+      const type = random(seed + 200);
+      let data = begin();
+      let n = 0;
+      const add = (file: ParsedStatement) => {
+        data = load(data, file, `f${++n}`, 2e6 + n).data;
+      };
+      for (let i = 1; i < 98; i++) {
+        const today = addDays(FRIDAY, i);
+        for (const b of bought.filter((x) => x.date === today && x.place !== 'cash')) {
+          if (type() < share) data = applyChanges(data, quickAdd(data, { cents: b.cents, accountId: b.place, date: today, categoryId: 'fun' }, 1e6 + i * 100 + ++n));
+        }
+        // The statements arrive a few days after they end.
+        if (today === '2030-12-04') add(statement('chq', '2030-11-02', '2030-11-30'));
+        if (today === '2030-12-16') add(statement('card', '2030-11-02', '2030-12-12'));
+        if (today === '2031-01-05') add(statement('chq', '2030-12-01', '2030-12-31'));
+        if (today === '2031-01-17') add(statement('card', '2030-12-13', '2031-01-12'));
+        if (weekday(today) !== 5) continue;
+        add(download('chq', today, how));
+        add(download('card', today, how));
+        const posted = lines.filter((l) => l.place !== 'cash' && l.posted <= today);
+        const mine = [...data.transaction.values()].filter((tx) => tx.accountId !== 'cash');
+        const waiting = mine.filter((tx) => tx.source === 'quick');
+        expect(mine.length - waiting.length).toBe(posted.length);
+        const late = (place: Place) => waiting.filter((tx) => tx.accountId === place).reduce((a, tx) => a + tx.cents, 0);
+        expect(seen(data, today)).toMatchObject({ chq: truth('chq', today) + late('chq'), card: truth('card', today) + late('card') });
+      }
+    });
   });
 });

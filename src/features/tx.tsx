@@ -3,7 +3,9 @@ import { useState } from 'react';
 import { useApp } from '../app/context';
 import { useLang } from '../app/lang';
 import { accountName, goalName, repeatName, txName } from '../app/names';
+import { fromBank } from '../core/balances';
 import { isOperation } from '../core/merchants';
+import { worthOfTx } from '../core/worth';
 import { alwaysFor, deleteTransaction, editTransaction, type TransactionPatch } from '../data/actions';
 import { unlinkGoal } from '../data/goals';
 import type { Id, IncomeType, Transaction, TxKind } from '../data/model';
@@ -13,6 +15,7 @@ import { DateField, Fields, MoneyField, SelectField, TextField } from '../ui/fie
 import { goalIcon } from '../ui/icons';
 import { Sheet, useClose } from '../ui/Sheet';
 import { txIcon } from './activity';
+import { useWorthText } from './worth';
 
 export function TxSheet({ id, onClose }: { id: Id; onClose: () => void }) {
   const { data, summary } = useApp();
@@ -61,6 +64,7 @@ function Details({ tx }: { tx: Transaction }) {
         ];
   const billId = summary.links.get(tx.id);
   const bill = billId && data.recurring.get(billId);
+  const worth = useWorthText()(worthOfTx(tx, summary));
   const accounts = summary.accounts.filter(({ account }) => account.spendable || account.type === 'card').map(({ account }) => ({ value: account.id, label: accountName(account, t) }));
 
   return (
@@ -72,6 +76,12 @@ function Details({ tx }: { tx: Transaction }) {
           {date(tx.date, 'full')}
           <br />
           {accountName(data.account.get(tx.accountId) ?? { name: '', bank: 'other', type: 'cash' }, t)}
+          {worth && (
+            <>
+              <br />
+              {worth}
+            </>
+          )}
         </p>
       </div>
       {isGap && <p className="note center">{t.tx.gapText}</p>}
@@ -139,7 +149,7 @@ function Details({ tx }: { tx: Transaction }) {
           <span className="raw">{tx.raw}</span>
         </p>
       )}
-      {tx.source !== 'statement' && (
+      {!fromBank(tx) && (
         <Button
           kind="danger"
           onClick={() => {
@@ -168,7 +178,7 @@ function ForGoals({ tx }: { tx: Transaction }) {
           return goal && <Row key={id} icon={<Disc icon={goalIcon(goal)} tone="gold" />} title={goalName(goal, t)} sub={said(cents)} value={place && parts.length > 1 ? money(Math.abs(cents)) : undefined} chevron onClick={() => open({ sheet: 'goal', id })} />;
         })}
       </Tile>
-      {(!place || tx.source === 'statement') && (
+      {(!place || fromBank(tx)) && (
         <Button kind="glass" onClick={() => void act((current) => unlinkGoal(current, tx.id), t.tx.saved)}>
           {t.tx.notGoal}
         </Button>

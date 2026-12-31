@@ -121,7 +121,7 @@ describe('quick add', () => {
   test('a forgotten purchase is found in a gap that opened last week, also after another balance', () => {
     const data = world(settings(), account({ balanceDate: '2030-10-28' }));
     let after = run(data, setBalances(data, [{ accountId: 'chq', cents: 110000 }], at('2030-11-03')));
-    after = run(after, setBalances(after, [{ accountId: 'chq', cents: 110000 }], { today: '2030-11-05', now: 5500 }));
+    after = run(after, setBalances(after, [{ accountId: 'chq', cents: 110000 }], { today: '2030-11-05', now: 5400 }));
     after = run(after, quickAdd(after, { cents: 6000, categoryId: 'fun', accountId: 'chq', date: '2030-11-02' }, 6000));
     expect(all(after).map((t) => t.cents).sort()).toEqual([-4000, -6000]);
   });
@@ -146,7 +146,7 @@ describe('fixing a transaction', () => {
   test('always for money coming in leaves the purchases at the same place alone, and the other way around', () => {
     const data = world(
       settings(), account(),
-      tx(MONDAY, -3900, { id: 'fee', merchant: 'bidule', categoryId: 'subs', source: 'statement' }),
+      tx(MONDAY, -3850, { id: 'fee', merchant: 'bidule', categoryId: 'subs', source: 'statement' }),
       tx(MONDAY, 20000, { id: 'sale', merchant: 'bidule', incomeType: 'other', unsure: true, source: 'statement' }),
       tx('2030-11-05', 5000, { id: 'sale2', merchant: 'bidule', incomeType: 'other', unsure: true, source: 'statement' }),
     );
@@ -162,8 +162,8 @@ describe('fixing a transaction', () => {
   test('a refund goes with the purchases', () => {
     const data = world(
       settings(), account(),
-      tx(MONDAY, -3900, { id: 'bought', merchant: 'bidule', source: 'statement' }),
-      tx('2030-11-05', 3900, { id: 'back', kind: 'expense', merchant: 'bidule', source: 'statement' }),
+      tx(MONDAY, -3850, { id: 'bought', merchant: 'bidule', source: 'statement' }),
+      tx('2030-11-05', 3850, { id: 'back', kind: 'expense', merchant: 'bidule', source: 'statement' }),
     );
     for (const id of ['bought', 'back']) {
       const after = run(data, alwaysFor(data, id, { categoryId: 'gifts' }, 5000));

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, hands, openSample, test } from './app';
+import { expect, hands, openSample, pick, test } from './app';
 import { put } from '../../src/data/model';
 import { goal, sample } from './sample';
 
@@ -157,6 +157,27 @@ const parts: Record<string, Stops> = {
     await page.getByLabel(t.cadence.monthly).fill('12');
     await look('loan');
   },
+  'what the bank gives': async (page, t, look) => {
+    const { settings, sheet, button, close, tab } = hands(page, t);
+    await page.locator('.fresh-line').click();
+    await look('how');
+    await close();
+    const add = (text: string) => pick(page, () => settings(t.settings.addStatement), { name: 'a-long-name-the-bank-made-up-2030-11-19.csv', mimeType: 'text/csv', buffer: Buffer.from(text) });
+    await add('Date,Description,Debit,Credit,Balance\n2030-11-12,BOUTIQUE SUD,33.10,,900.00\n2030-11-08,DEPOT BIDULE,,14.05,933.10\n2030-11-06,FLEURS OUEST,21.15,,919.05\n');
+    await look('which account');
+    await button('Scotia chequing').click();
+    await button(t.import.move).click();
+    await look('nothing matches');
+    await close();
+    await add('Date,Description,Amount\n2030-11-19,RESTO SUD,24.10\n2030-11-18,CASSE-CROUTE ROND,7.00\n');
+    await button('Scotia credit card').click();
+    await look('which way');
+    await button(t.import.paid).click();
+    await expect(sheet()).toContainText('1 new');
+    await look('new');
+    await close();
+    await tab('home');
+  },
   'savings goals': async (page, t, look) => {
     const { tab, sheet, button } = hands(page, t);
     /** The one on top. The goal stays open under it. */
@@ -189,6 +210,33 @@ const parts: Record<string, Stops> = {
     await page.locator('.goal').filter({ hasText: 'Old bike' }).click();
     await look('goal that was bought');
   },
+  'habits': async (page, t, look) => {
+    const { tab, plus, close, button, row, settings } = hands(page, t);
+    await look('home with a wish');
+    await page.locator('.free').click();
+    await look('no-spend days');
+    await close();
+    await plus();
+    await page.keyboard.type('123.45');
+    await look('quick add with an amount');
+    await button(t.wishes.notNow).click();
+    await look('a new wish');
+    await close();
+    await tab('budgets');
+    await page.getByRole('radio', { name: t.wishes.wishes, exact: true }).click();
+    await look('wishes');
+    await row('Headphones').click();
+    await look('a wish');
+    await close();
+    await row('Desk chair').click();
+    await look('a wish that costs too much');
+    await close();
+    for (const name of [t.worth.title, t.alerts.title]) {
+      await settings(name);
+      await look(name);
+      await close();
+    }
+  },
   'every sheet in the settings': async (page, t, look) => {
     const { settings, close } = hands(page, t);
     for (const row of [t.settings.plan, t.settings.checkBalances, 'Scotia credit card', t.settings.addLoan, t.settings.makeBackup, t.settings.history]) {
@@ -207,7 +255,14 @@ for (const theme of ['dark', 'light'] as const) for (const [part, stops] of Obje
       goal({ id: 'bike', name: 'Old bike', target: 5000, saved: 6000, bought: '2030-11-16' }),
       put('transaction', { id: 'bike-line', accountId: 'chq', date: '2030-11-16', cents: -5000, kind: 'expense', name: 'Vélo Zed', merchant: 'velo zed', categoryId: 'fun', categoryBy: 'you', source: 'quick', goal: { parts: [{ id: 'bike', cents: 5000 }] }, createdAt: Date.parse('2030-11-16T12:00:00') }),
     ];
-    const t = await openSample(page, { theme, records: part === 'savings goals' ? [...sample(), ...goals] : undefined });
+    const day = (date: string) => Date.parse(`${date}T12:00:00`);
+    const habits = [
+      ...sample().map((change) => (change.kind === 'settings' && change.value ? put('settings', { ...change.value, noSpend: { categories: ['eating', 'fun', 'shopping', 'alcohol'] } }) : change)),
+      put('wish', { id: 'w1', name: 'Headphones', cents: 4000, decideAt: day('2030-11-18'), createdAt: day('2030-11-16') }),
+      put('wish', { id: 'w2', name: 'Desk chair', cents: 14000, decideAt: day('2030-11-20'), createdAt: day('2030-11-18') }),
+      put('wish', { id: 'w3', name: 'Lamp', cents: 6100, decideAt: 1, createdAt: 0, outcome: 'skipped', decidedAt: day('2030-10-10') }),
+    ];
+    const t = await openSample(page, { theme, records: part === 'savings goals' ? [...sample(), ...goals] : part === 'habits' ? habits : undefined });
     const { sheet } = hands(page, t);
     // Colours that are still fading in can't be measured.
     await page.evaluate(() => {

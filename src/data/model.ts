@@ -20,7 +20,8 @@ export interface Account {
   /** The day that balance was true, and the exact moment it was entered. */
   balanceDate: ISODate;
   balanceAt: number;
-  balanceFrom: 'you' | 'statement';
+  /** A download is what the bank said on some day. A statement is final. */
+  balanceFrom: 'you' | 'statement' | 'download';
   /** Cards: old debt as of that balance, kept apart from new purchases. Positive. */
   carried?: Cents | undefined;
   /** Yearly interest rate in percent. */
@@ -43,6 +44,8 @@ export interface Transaction {
   id: Id;
   accountId: Id;
   date: ISODate;
+  /** Card statements: the day the bank added it, when it isn't `date`. */
+  posted?: ISODate | undefined;
   /** Out is negative. A refund is an expense above zero. */
   cents: Cents;
   kind: TxKind;
@@ -58,7 +61,8 @@ export interface Transaction {
   /** Money came in and nobody said yet what it was. */
   unsure?: boolean | undefined;
   note?: string | undefined;
-  source: 'quick' | 'statement' | 'adjustment' | 'pay';
+  /** download: a file you took from the bank any day has it, and no statement yet. */
+  source: 'quick' | 'statement' | 'download' | 'adjustment' | 'pay';
   importId?: Id | undefined;
   /** Same account, day, amount and bank text give the same key. Used to skip duplicates. */
   bankKey?: string | undefined;
@@ -201,17 +205,27 @@ export interface Recurring {
 
 export interface ImportBatch {
   id: Id;
+  /** Taken from the bank's website any day, instead of a monthly statement. */
+  download?: true | undefined;
+  /** Downloads: what the file looks like, and whether its amounts had to be turned around. The next one like it goes the same way. */
+  layout?: string | undefined;
+  flipped?: true | undefined;
   fileHash: string;
   bank: BankId;
   accountId: Id;
   from: ISODate;
   to: ISODate;
-  opening: Cents;
-  closing: Cents;
+  /** Null when a download doesn't print it. */
+  opening: Cents | null;
+  closing: Cents | null;
+  /** The day of the closing balance, when it isn't `to`. */
+  asOf?: ISODate | undefined;
   added: number;
   duplicates: number;
   matched: number;
   at: number;
+  /** Lines of this file that an earlier one had brought, with the words this one has for them. They stay when that one goes. */
+  also?: readonly { id: Id; key: string }[] | undefined;
   /** What the import replaced, so it can be undone. */
   replaced: Transaction[];
   /** The "not tracked" money its lines gave a name to. */
@@ -258,8 +272,22 @@ export interface Settings {
   lastBackupAt?: number | undefined;
   /** Cards on the home screen you put off, with the day they may come back. */
   snoozed: Record<string, ISODate>;
+  /** How long you work in a week, to say what a price is in hours. */
+  hoursAWeek?: number | undefined;
+  /** What a week of work brought in, typed for that only. Used while you have no pay. */
+  workPay?: Cents | undefined;
+  /** You don't want to see it. */
+  worthOff?: true | undefined;
+  alertsOff?: readonly AlertKind[] | undefined;
+  /** What Home told you once, and when. `mine|shop`: two at the same price there are both yours. */
+  said?: Readonly<Record<string, ISODate>> | undefined;
+  /** Follow the days without buying anything in these. `quiet`: past days you said had nothing. */
+  noSpend?: { categories: readonly Id[]; quiet?: readonly ISODate[] | undefined } | undefined;
   createdAt: number;
 }
+
+/** Charged twice, a bill that went up, a bank fee, much bigger than usual, a week that goes fast. */
+export type AlertKind = 'twice' | 'raised' | 'fee' | 'big' | 'fast';
 
 // ---------------------------------------------------------------------------
 // Phase 2: habits and debt. Typed now so adding them needs no migration.
@@ -311,7 +339,10 @@ export interface Wish {
   cents: Cents;
   /** 48 hours after it was added. */
   decideAt: number;
-  outcome?: 'bought' | 'skipped' | undefined;
+  outcome?: 'bought' | 'skipped' | 'goal' | undefined;
+  decidedAt?: number | undefined;
+  /** What you bought, so the same purchase isn't offered for another wish. */
+  txId?: Id | undefined;
   createdAt: number;
 }
 

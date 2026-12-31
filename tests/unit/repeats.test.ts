@@ -117,7 +117,7 @@ describe('does not cry wolf', () => {
 });
 
 test('a known subscription is suggested from a single charge, and says so', () => {
-  expect(only([tx('2030-11-12', 1264, 'spotify', { categoryId: 'subs' })])).toMatchObject({ cadence: 'monthly', day: 12, why: 'subscription', seen: 1 });
+  expect(only([tx('2030-11-12', 1284, 'spotify', { categoryId: 'subs' })])).toMatchObject({ cadence: 'monthly', day: 12, why: 'subscription', seen: 1 });
 });
 
 describe('links payments to their bill', () => {

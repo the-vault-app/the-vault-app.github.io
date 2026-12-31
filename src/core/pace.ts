@@ -1,4 +1,5 @@
 import type { BalanceSnapshot, Id, ImportBatch, Transaction } from '../data/model';
+import { POSTING_DAYS } from './balances';
 import { addDays, diffDays, type ISODate, maxDate, minDate } from './dates';
 import type { Cents } from './money';
 import type { DatedMoney } from './weekly';
@@ -8,9 +9,13 @@ export interface Span {
   to: ISODate;
 }
 
-/** Days for which everything that happened on an account is known: inside a statement, or between two balances you confirmed. */
+/** Days for which everything that happened on an account is known: inside a statement or a download, or between two balances you confirmed. */
 export function knownSpans(accountId: Id, batches: Iterable<ImportBatch>, snapshots: Iterable<BalanceSnapshot>): Span[] {
-  const spans: Span[] = [...batches].filter((batch) => batch.accountId === accountId).map(({ from, to }) => ({ from, to }));
+  const spans: Span[] = [...batches]
+    .filter((batch) => batch.accountId === accountId)
+    // The bank can still add something to the last days of a download.
+    .map(({ from, to, download }) => ({ from, to: download ? addDays(to, -POSTING_DAYS) : to }))
+    .filter(({ from, to }) => from <= to);
   const known = [...snapshots].filter((snapshot) => snapshot.accountId === accountId).sort((a, b) => (a.date < b.date ? -1 : 1));
   known.forEach((snapshot, i) => {
     const before = known[i - 1];

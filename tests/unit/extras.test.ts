@@ -4,7 +4,7 @@ import { summarize } from '../../src/core/summary';
 import { addAccount, addCategory, addRepeat, deleteCategory, editCategory, planCardPayment, quickCash, setBudget, startWith } from '../../src/data/actions';
 import { applyChanges, chain, type Change, emptyData, inverse, put, type VaultData } from '../../src/data/model';
 import { isEasyPin } from '../../src/core/pin';
-import { reviewAll } from '../../src/sources/ingest';
+import { type BankFile, reviewFiles } from '../../src/sources/ingest';
 import type { ParsedStatement } from '../../src/sources/types';
 import { account, batch, FRIDAY, repeat, settings, tx, world } from '../fixtures/world';
 
@@ -90,6 +90,8 @@ describe('your own categories', () => {
 });
 
 describe('several statements at once', () => {
+  const reviewAll = (files: { hash: string; statement: ParsedStatement }[], data: VaultData, options: { at: number }) =>
+    reviewFiles(files.map((file): BankFile => ({ key: file.hash, newAccount: `new-${file.hash}`, ...file })), data, options).map(({ review }) => review!);
   const month = (from: string, to: string, opening: number, cents: number): ParsedStatement => ({
     bank: 'scotia', type: 'chequing', last4: '1111', from, to, opening, closing: opening + cents, offBy: 0,
     lines: [{ date: from, type: 'Achat', text: `Xpos Boutique Zed Magog QCCA`, cents }],

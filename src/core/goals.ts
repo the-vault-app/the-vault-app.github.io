@@ -1,5 +1,5 @@
 import type { Account, Goal, GoalLink, Id, Transaction } from '../data/model';
-import { gapEnd, paidByGoal } from './balances';
+import { fromBank, gapEnd, paidByGoal } from './balances';
 import { addDays, diffDays, type ISODate, weekStartOf } from './dates';
 import { type Cents, sum } from './money';
 import { payerIn } from './payments';
@@ -208,7 +208,7 @@ export const looksMoved = ({ kind, merchant }: Pick<Transaction, 'kind' | 'merch
 /** The bank shows the money for your goals leaving before you said you moved it. `gets` is what this week would give them with that money still there. */
 export function findMove(goals: readonly GoalView[], gets: (back: Cents) => ReadonlyMap<Id, Cents>, txs: readonly Transaction[], isOurs: (tx: Transaction) => boolean): { tx: Transaction; parts: { id: Id; cents: Cents }[] } | null {
   for (const tx of txs) {
-    if (tx.source !== 'statement' || tx.goal || tx.cents >= 0 || !looksMoved(tx) || !isOurs(tx)) continue;
+    if (!fromBank(tx) || tx.goal || tx.cents >= 0 || !looksMoved(tx) || !isOurs(tx)) continue;
     const week = gets(-tx.cents);
     const waiting = goals.filter(({ goal, inside }) => !inside && week.get(goal.id));
     const places = [...new Set(waiting.map(({ goal }) => goal.accountId))].map((place) => waiting.filter(({ goal }) => goal.accountId === place));
@@ -224,7 +224,7 @@ export function comingBack({ goal, toMove, toMoveFrom }: GoalView, summary: Pick
   if (!toMove || !toMoveFrom) return null;
   const since = txs.filter((tx) => tx.goal?.from === toMoveFrom && tx.goal.parts.some(({ id }) => id === goal.id)).map(({ date }) => date).sort()[0] ?? goal.bought ?? addDays(summary.today, -BOUGHT_DAYS);
   const counts = new Set(accounts.filter(({ account }) => account.spendable).map(({ account }) => account.id));
-  const line = txs.find((tx) => tx.source === 'statement' && !tx.goal && tx.cents === toMove && tx.date >= since && tx.incomeType !== 'pay' && looksMoved(tx) && counts.has(tx.accountId));
+  const line = txs.find((tx) => fromBank(tx) && !tx.goal && tx.cents === toMove && tx.date >= since && tx.incomeType !== 'pay' && looksMoved(tx) && counts.has(tx.accountId));
   const bank = bankFor(summary);
   return { since, line, mayHaveFelt: !line && bank?.balanceFrom === 'you' && bank.balanceDate >= since };
 }

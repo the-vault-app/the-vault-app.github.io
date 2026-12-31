@@ -23,7 +23,7 @@ function pickFiles(accept: string, multiple: boolean): Promise<File[]> {
 /** No type filter: phones often forget what kind of file a backup is. */
 export const pickBackup = async (): Promise<File | null> => (await pickFiles('', false))[0] ?? null;
 
-/** Statements you picked while the app locked itself. They wait until you open it again. */
+/** Files from the bank that came while the app was locked. They wait in memory until you open it. */
 let waiting: File[] = [];
 export function takeWaiting(): File[] {
   const files = waiting;
@@ -31,8 +31,9 @@ export function takeWaiting(): File[] {
   return files;
 }
 
-export async function pickPdfs(open: (request: SheetRequest) => void): Promise<void> {
-  const files = await pickFiles('application/pdf', true);
+/** No type filter here either: phones grey out the bank's downloads, because they don't know that kind of file. */
+export async function pickBankFiles(open: (request: SheetRequest) => void): Promise<void> {
+  const files = await pickFiles('', true);
   if (!files.length) return;
   if (vault.getState().status === 'open') open({ sheet: 'import', files });
   else waiting = files;

@@ -19,7 +19,7 @@
   color-scheme: dark;
   --base: #0d0720;
   --ink: #f7f3ff;
-  --mute: rgb(233 226 252 / 0.76);
+  --mute: rgb(233 226 252 / 0.78);
   --tile: rgb(255 255 255 / 0.075);
   --tile-strong: rgb(255 255 255 / 0.12);
   --line: rgb(255 255 255 / 0.15);
@@ -32,6 +32,7 @@
   --gold-text: #f0cd7a;
   --gold-from: #d9a846;
   --gold-to: #f3d88f;
+  --fresh: #5fd39a;
   --violet: #a58bff;
   --amber: #f7a53c;
   --amber-text: #fbb964;
@@ -62,6 +63,7 @@
   --gold-text: #6f4a02;
   --gold-from: #c98f25;
   --gold-to: #e6b95a;
+  --fresh: #2f9d68;
   --violet: #7650d0;
   --amber: #e08a12;
   --amber-text: #8a4f00;

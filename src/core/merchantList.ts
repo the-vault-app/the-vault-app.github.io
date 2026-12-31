@@ -53,6 +53,7 @@ export const KNOWN: readonly Known[] = [
   ['La Ronde', 'fun', /\bla ronde\b/],
 
   // Food out
+  ['Uber One', 'subs', /\buberdirectca|\buber ?one\b/, 'sub'],
   ['Uber Eats', 'eating', /\buber ?\*? ?eats|\bubereats/],
   ['DoorDash', 'eating', /\bdoor ?dash/],
   ['SkipTheDishes', 'eating', /\bskip ?the ?dishes/],

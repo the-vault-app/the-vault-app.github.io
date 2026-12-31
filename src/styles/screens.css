@@ -261,6 +261,29 @@ button.tile:active {
   color: var(--red-text);
 }
 
+/* How far the bank's files go. */
+.fresh-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: -10px auto;
+  padding: 0 14px;
+  color: var(--mute);
+}
+
+.fresh-line i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fresh);
+}
+
+.fresh-line.old i {
+  background: var(--amber);
+}
+
 .pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -328,6 +351,10 @@ button.tile:active {
 
 .nudge .chips {
   margin-top: 12px;
+}
+
+.nudge .chips .btn.plain {
+  padding-inline: 9px;
 }
 
 /* --- Lock and setup ---------------------------------------------------------------- */
@@ -538,6 +565,26 @@ ul.nested {
 .hint {
   margin-top: -8px;
   text-align: center;
+}
+
+/* What the price means, and the way out. */
+.hint:has(.link) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 14px;
+}
+
+.link {
+  position: relative;
+  color: var(--gold-text);
+  font-weight: 600;
+}
+
+.link::after {
+  content: '';
+  position: absolute;
+  inset: -13px -8px;
 }
 
 .chips.center {
@@ -752,6 +799,47 @@ ul.nested {
 
 .reading h3 {
   margin-top: 8px;
+}
+
+/* What a download brings, laid out like the list it becomes. */
+.download {
+  display: grid;
+  gap: 12px;
+}
+
+.download header h3 {
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+}
+
+.download header .between {
+  align-items: flex-end;
+}
+
+.download header .between span {
+  display: block;
+  text-align: right;
+}
+
+.download > :is(header, .check, .expand, .lines, .chips) {
+  margin-inline: 6px;
+}
+
+.download > .chips {
+  margin-top: 8px;
+}
+
+.steps {
+  display: grid;
+  gap: 12px;
+  padding-left: 1.5em;
+  list-style: decimal;
+}
+
+.steps li::marker {
+  color: var(--gold-text);
+  font-weight: 650;
 }
 
 .statement {
@@ -1152,6 +1240,49 @@ button.cal-day:active {
 
 .effect b {
   font-weight: 650;
+}
+
+/* --- Habits --------------------------------------------------------------------------------------------- */
+
+.days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  justify-items: center;
+}
+
+.day {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  color: var(--mute);
+  font-size: 0.75rem;
+}
+
+.day i {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1.5px solid transparent;
+  border-radius: 50%;
+}
+
+.day.quiet i {
+  color: #2a1a02;
+  background: linear-gradient(170deg, var(--gold-to), var(--gold-from));
+}
+
+/* Neither good nor bad: something was bought, that's all. */
+.day.spent i {
+  background: var(--track);
+}
+
+.day.open i {
+  border: 1.5px dashed var(--mute);
+}
+
+.day.ahead i {
+  border-color: var(--hair);
 }
 
 /* --- Goals ---------------------------------------------------------------------------------------------- */

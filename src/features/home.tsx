@@ -5,10 +5,12 @@ import { categoryName, repeatName } from '../app/names';
 import { go } from '../app/router';
 import { type BudgetStatus, toneOf } from '../core/budgets';
 import { diffDays, type ISODate } from '../core/dates';
+import { bankDays } from '../core/nudges';
 import type { Lasts } from '../core/pace';
 import type { Words } from '../i18n/en';
 import { Button, CountUp, cx, IconButton, Meter, Tile } from '../ui/bits';
 import { Logo } from '../ui/Logo';
+import { FreeTile } from './free';
 import { GoalsTile } from './goals';
 import { Nudges } from './nudges';
 
@@ -36,12 +38,14 @@ export function Home() {
       {started ? (
         <>
           <Hero />
+          <Freshness />
           <Nudges pressing />
           <div className="pair" style={{ '--i': 2 }}>
             <LastsTile />
             <NextBill />
           </div>
           <Nudges />
+          <FreeTile />
           <GoalsTile />
           <TopBudgets />
         </>
@@ -87,6 +91,23 @@ function Hero() {
       </span>
       {week.squeezed && <span className="small alert">{t.home.squeezed}</span>}
       <span className="sr">{t.home.how}</span>
+    </button>
+  );
+}
+
+/** After a week, this week's spending isn't in there yet. */
+const OLD = 7;
+
+/** How far your bank's files go. The number above can't know what came later. */
+function Freshness() {
+  const { data, today, open } = useApp();
+  const { t, date } = useLang();
+  const [behind] = bankDays(data);
+  if (!behind) return null;
+  return (
+    <button type="button" className={cx('fresh-line small', diffDays(behind.to, today) >= OLD && 'old')} onClick={() => open({ sheet: 'fetch' })}>
+      <i aria-hidden />
+      {t.home.bankUpTo(date(behind.to))}
     </button>
   );
 }

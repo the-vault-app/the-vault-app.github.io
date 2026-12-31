@@ -1,16 +1,18 @@
-import { Download, FileUp, Fingerprint, FolderClock, HandCoins, KeyRound, Languages, Lock, Moon, Plus, RefreshCw, RotateCcw, ShieldCheck, Sun, Tags, Target, Trash2, Vibrate, Wallet } from 'lucide-react';
+import { BellRing, CalendarHeart, Download, FileUp, Fingerprint, FolderClock, HandCoins, Hourglass, KeyRound, Languages, Lock, Moon, Plus, RefreshCw, RotateCcw, ShieldCheck, Sun, Tags, Target, Trash2, Vibrate, Wallet } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { version } from '../../package.json';
 import { useApp } from '../app/context';
-import { pickPdfs } from '../app/files';
+import { pickBankFiles } from '../app/files';
 import { useInstall } from '../app/install';
 import { useLang } from '../app/lang';
-import { accountName } from '../app/names';
+import { accountName, categoryName } from '../app/names';
 import { setPrefs, usePrefs } from '../app/prefs';
 import { toast } from '../app/toast';
 import { updateNow, useUpdateReady } from '../app/update';
 import { lockNow, useVault, vault } from '../app/vault';
+import { ALERT_KINDS } from '../core/alerts';
 import { todayISO } from '../core/dates';
+import { perHour } from '../core/worth';
 import { Disc, Row, Section, Segmented, SwitchRow, Tile } from '../ui/bits';
 import { ACCOUNT_ICONS } from '../ui/icons';
 
@@ -28,6 +30,7 @@ export function Settings() {
         </Tile>
       )}
       <Money />
+      <Habits />
       <Accounts />
       <Statements />
       <Backups />
@@ -48,6 +51,22 @@ function Money() {
         <Row icon={<Disc icon={Target} />} title={t.settings.plan} sub={mode === 'pay' && pay ? t.settings.planPay(dollars(pay.cents)) : t.settings.planSavings(date(target, 'year'))} chevron onClick={() => open({ sheet: 'plan' })} />
         <Row icon={<Disc icon={Wallet} />} title={t.settings.checkBalances} chevron onClick={() => open({ sheet: summary.accounts.length ? 'balances' : 'start' })} />
         <Row icon={<Disc icon={Tags} />} title={t.settings.categories} chevron onClick={() => open({ sheet: 'categories' })} />
+      </Tile>
+    </Section>
+  );
+}
+
+function Habits() {
+  const { data, summary, open } = useApp();
+  const { t, money } = useLang();
+  const { settings } = summary;
+  const hour = perHour(settings);
+  return (
+    <Section title={t.settings.habits}>
+      <Tile className="rows">
+        <Row icon={<Disc icon={Hourglass} />} title={t.worth.title} sub={settings.worthOff ? t.worth.off : hour ? t.worth.byHour(money(Math.round(hour))) : t.worth.byShare} chevron onClick={() => open({ sheet: 'worth' })} />
+        <Row icon={<Disc icon={CalendarHeart} />} title={t.free.title} sub={settings.noSpend ? settings.noSpend.categories.map((id) => categoryName(data, id, t)).join(', ') : t.free.off} chevron onClick={() => open({ sheet: 'free' })} />
+        <Row icon={<Disc icon={BellRing} />} title={t.alerts.title} sub={t.alerts.on(ALERT_KINDS.length - (settings.alertsOff?.length ?? 0))} chevron onClick={() => open({ sheet: 'alerts' })} />
       </Tile>
     </Section>
   );
@@ -86,7 +105,7 @@ function Statements() {
   return (
     <Section title={t.settings.statements}>
       <Tile className="rows">
-        <Row icon={<Disc icon={FileUp} />} title={t.settings.addStatement} chevron onClick={() => void pickPdfs(open)} />
+        <Row icon={<Disc icon={FileUp} />} title={t.settings.addStatement} chevron onClick={() => void pickBankFiles(open)} />
         <Row icon={<Disc icon={FolderClock} />} title={t.settings.history} value={<span className="soft">{data.import.size}</span>} chevron onClick={() => open({ sheet: 'history' })} />
       </Tile>
     </Section>

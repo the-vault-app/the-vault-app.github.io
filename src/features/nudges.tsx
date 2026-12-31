@@ -1,40 +1,46 @@
-import { ArrowDownLeft, CalendarClock, CreditCard, FileUp, Hourglass, type LucideIcon, PiggyBank, Repeat2, ShieldCheck, TriangleAlert, Wallet } from 'lucide-react';
+import { ArrowDownLeft, CalendarClock, CreditCard, FileUp, Hourglass, Landmark, type LucideIcon, PiggyBank, Repeat2, ShieldCheck, TriangleAlert, Wallet } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { useApp } from '../app/context';
-import { pickPdfs } from '../app/files';
+import { pickBankFiles } from '../app/files';
 import { useLang } from '../app/lang';
 import { accountName, goalName, repeatName, txName } from '../app/names';
 import { go } from '../app/router';
 import { addDays, type ISODate } from '../core/dates';
 import { sum } from '../core/money';
-import { type Nudge, nudges } from '../core/nudges';
+import { type Habit, isHabit, type Nudge, nudges } from '../core/nudges';
 import { alwaysFor, gotPaid, snooze, stopRepeat } from '../data/actions';
 import { coverFromGoal, linkMove, movedBack } from '../data/goals';
 import type { IncomeType } from '../data/model';
-import { Button, Chip, Disc, Tile } from '../ui/bits';
+import { Button, Chip } from '../ui/bits';
 import { goalIcon } from '../ui/icons';
+import { NudgeCard } from '../ui/NudgeCard';
 import { useShort } from './effect';
 import { usePlace } from './goals';
+import { HabitCard } from './habits';
 import { useGoalAnswer } from './split';
 
 /** At most this many at once, so Home stays calm. */
 const SHOWN = 2;
 
+/** What the app needs from you. Your habits have their own answers. */
+type Need = Exclude<Nudge, Habit>;
+
 /** Days until it may come back. */
-const LATER: Record<Exclude<Nudge['id'], 'minimum' | 'goals'>, number> = { short: 1, payday: 1, check: 1, found: 14, 'goal-back': 3, 'goal-date': 7, 'card-bill': 3, repeats: 3, sort: 3, import: 7, backup: 7, stretch: 7, 'start-pay': 7, 'stop-pay': 7, gone: 14 };
+const LATER: Record<Exclude<Need['id'], 'minimum' | 'goals' | 'fetch'>, number> = { short: 1, payday: 1, check: 1, found: 14, 'goal-back': 3, 'goal-date': 7, 'card-bill': 3, repeats: 3, sort: 3, import: 7, backup: 7, stretch: 7, 'start-pay': 7, 'stop-pay': 7, gone: 14 };
 
-/** Said once: the bank's minimum is only for that date. */
-const untilOf = (nudge: Exclude<Nudge, { id: 'goals' }>, today: ISODate): ISODate => (nudge.id === 'minimum' ? addDays(nudge.due, 1) : addDays(today, LATER[nudge.id]));
+/** The bank's minimum is said once, only for that date. Its file is asked for once a week, from the first day on. */
+const untilOf = (nudge: Exclude<Need, { id: 'goals' }>, today: ISODate, week: { end: ISODate }): ISODate =>
+  nudge.id === 'minimum' ? addDays(nudge.due, 1) : nudge.id === 'fetch' ? addDays(week.end, 1) : addDays(today, LATER[nudge.id]);
 
-/** These change the number itself, so they sit right under it. The others wait below. */
-const PRESSING: readonly Nudge['id'][] = ['short', 'payday', 'check', 'goals', 'found', 'goal-back'];
+/** These are about the number itself, so they sit right under it. The others wait below. */
+const PRESSING: readonly Nudge['id'][] = ['short', 'payday', 'fetch', 'check', 'goals', 'found', 'goal-back', 'alert', 'wish'];
 
 export function Nudges({ pressing = false }: { pressing?: boolean }) {
   const { data, summary } = useApp();
   return nudges(data, summary, Date.now())
     .slice(0, SHOWN)
     .filter(({ id }) => PRESSING.includes(id) === pressing)
-    .map((nudge) => <NudgeTile key={nudge.id} nudge={nudge} i={pressing ? 1 : 3} />);
+    .map((nudge) => (isHabit(nudge) ? <HabitCard key={nudge.id} habit={nudge} i={pressing ? 1 : 3} /> : <NudgeTile key={nudge.id} nudge={nudge} i={pressing ? 1 : 3} />));
 }
 
 interface Look {
@@ -49,36 +55,29 @@ interface Look {
   onLater?: () => void;
 }
 
-function NudgeTile({ nudge, i }: { nudge: Nudge; i: number }) {
-  const { act, today } = useApp();
+function NudgeTile({ nudge, i }: { nudge: Need; i: number }) {
+  const { act, today, summary } = useApp();
   const { t } = useLang();
-  const { icon, tone = 'gold', title, text, buttons, later = t.nudge.later, onLater } = useLook(nudge);
+  const { icon, tone, title, text, buttons, later = t.nudge.later, onLater } = useLook(nudge);
   const putOff = () => {
     if (nudge.id === 'goals') return;
     // A bank line you said no to stays a no, for that line only.
     const id = nudge.id === 'found' ? `goal:${nudge.tx.id}` : nudge.id;
-    void act((data) => snooze(data, id, untilOf(nudge, today), today));
+    void act((data) => snooze(data, id, untilOf(nudge, today, summary.week), today));
   };
   return (
-    <Tile i={i} className="nudge">
-      <Disc icon={icon} tone={tone} />
-      <div>
-        <h2>{title}</h2>
-        {text && <p className="mute small">{text}</p>}
-        <div className="chips">
-          {buttons}
-          {later && (
-            <Button kind="plain" small onClick={onLater ?? putOff}>
-              {later}
-            </Button>
-          )}
-        </div>
-      </div>
-    </Tile>
+    <NudgeCard i={i} icon={icon} tone={tone} title={title} text={text}>
+      {buttons}
+      {later && (
+        <Button kind="plain" small onClick={onLater ?? putOff}>
+          {later}
+        </Button>
+      )}
+    </NudgeCard>
   );
 }
 
-function useLook(nudge: Nudge): Look {
+function useLook(nudge: Need): Look {
   const { data, summary, today, open, act, now } = useApp();
   const { t, lang, money, dollars, date, near } = useLang();
   const short = useShort();
@@ -141,6 +140,20 @@ function useLook(nudge: Nudge): Look {
             later: t.nudge.paydayNo,
           };
     }
+    case 'fetch':
+      return {
+        icon: Landmark,
+        title: t.nudge.fetch,
+        text: t.nudge.fetchText(nudge.age),
+        buttons: (
+          <>
+            {button(t.nudge.fetchButton, () => void pickBankFiles(open))}
+            <Button kind="plain" small onClick={() => open({ sheet: 'fetch' })}>
+              {t.nudge.fetchHow}
+            </Button>
+          </>
+        ),
+      };
     case 'check':
       return {
         icon: Wallet,
@@ -244,7 +257,7 @@ function useLook(nudge: Nudge): Look {
       };
     }
     case 'import':
-      return { icon: FileUp, title: t.nudge.import, text: t.nudge.importText, buttons: button(t.nudge.importButton, () => void pickPdfs(open)) };
+      return { icon: FileUp, title: t.nudge.import, text: t.nudge.importText, buttons: button(t.nudge.importButton, () => void pickBankFiles(open)) };
     case 'backup':
       return { icon: ShieldCheck, title: t.nudge.backup, text: nudge.before ? t.nudge.backupAgain : t.nudge.backupText, buttons: button(t.nudge.backupButton, () => open({ sheet: 'backup' })) };
   }

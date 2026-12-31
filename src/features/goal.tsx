@@ -9,6 +9,7 @@ import { summarize } from '../core/summary';
 import { buyWithGoal, type GoalDraft, moveMoney, movedBack, placeGoal, removeGoal, saveGoal } from '../data/goals';
 import { applyChanges, type Id } from '../data/model';
 import { paymentStops } from '../data/planner';
+import { wishToGoal } from '../data/wishes';
 import { Button, Disc, Meter, Row, Section, Tile } from '../ui/bits';
 import { categoryIds } from '../ui/CategoryGrid';
 import { DateField, Fields, MoneyField, SelectField, TextField } from '../ui/fields';
@@ -29,21 +30,22 @@ function useGoal(id: Id | undefined): GoalView | undefined {
   return view ?? last;
 }
 
-export function GoalSheet({ id, onClose }: { id?: Id | undefined; onClose: () => void }) {
+export function GoalSheet({ id, wish, onClose }: { id?: Id | undefined; wish?: Id | undefined; onClose: () => void }) {
   const view = useGoal(id);
   if (id && !view) return null;
-  return view?.bought ? <BoughtSheet view={view} onClose={onClose} /> : <PlanSheet view={view} onClose={onClose} />;
+  return view?.bought ? <BoughtSheet view={view} onClose={onClose} /> : <PlanSheet view={view} wish={wish} onClose={onClose} />;
 }
 
 /** A new goal, or one you have: try an amount and see what it does, before anything is saved. */
-function PlanSheet({ view, onClose }: { view: GoalView | undefined; onClose: () => void }) {
+function PlanSheet({ view, wish: wishId, onClose }: { view: GoalView | undefined; wish: Id | undefined; onClose: () => void }) {
   const { data, summary, today, now, open, act } = useApp();
   const { t, money, dollars } = useLang();
   const place = usePlace();
   const goal = view?.goal;
-  const [name, setName] = useState(goal?.name ?? '');
+  const [wish] = useState(() => (wishId ? data.wish.get(wishId) : undefined));
+  const [name, setName] = useState(goal?.name ?? wish?.name ?? '');
   const [icon, setIcon] = useState(goal?.icon ?? GOAL_ICONS[0]);
-  const [target, setTarget] = useState<Cents | null>(goal?.target ?? null);
+  const [target, setTarget] = useState<Cents | null>(goal?.target ?? wish?.cents ?? null);
   const [weekly, setWeekly] = useState<Cents | null>(goal?.weekly ?? null);
   const [by, setBy] = useState<ISODate | undefined>(goal?.by);
   const [accountId, setAccountId] = useState<Id>('');
@@ -73,7 +75,7 @@ function PlanSheet({ view, onClose }: { view: GoalView | undefined; onClose: () 
   const ready = name.trim() || (goal && !goal.name);
 
   return (
-    <Sheet title={goal ? goalName(goal, t) : t.goals.add} onClose={onClose} tall footer={<SaveGoal id={goal?.id} draft={draft} disabled={!ready} />}>
+    <Sheet title={goal ? goalName(goal, t) : t.goals.add} onClose={onClose} tall footer={<SaveGoal id={goal?.id} wish={wish?.id} draft={draft} disabled={!ready} />}>
       {view && (
         <>
           <div className="owes">
@@ -99,7 +101,7 @@ function PlanSheet({ view, onClose }: { view: GoalView | undefined; onClose: () 
       {details && (
         <>
           <Fields>
-            <TextField label={t.goals.name} value={name} onChange={setName} placeholder={goal ? t.goals.unnamed : t.goals.nameHint} maxLength={24} focus={!goal} />
+            <TextField label={t.goals.name} value={name} onChange={setName} placeholder={goal ? t.goals.unnamed : t.goals.nameHint} maxLength={24} focus={!goal && !wish} />
             <MoneyField label={t.goals.price} hint={t.goals.priceHint} value={target} onChange={setTarget} />
           </Fields>
           <IconPicker label={t.goals.icon} options={GOAL_ICONS} names={t.goals.icons} value={icon} onChange={setIcon} />
@@ -165,12 +167,12 @@ function PlanSheet({ view, onClose }: { view: GoalView | undefined; onClose: () 
   );
 }
 
-function SaveGoal({ id, draft, disabled }: { id: Id | undefined; draft: GoalDraft; disabled: boolean }) {
+function SaveGoal({ id, wish, draft, disabled }: { id: Id | undefined; wish: Id | undefined; draft: GoalDraft; disabled: boolean }) {
   const { act, now } = useApp();
   const { t } = useLang();
   const close = useClose();
   return (
-    <Button disabled={disabled} onClick={() => void act((data) => saveGoal(data, draft, now(), id), t.goals.done).then((saved) => saved && close())}>
+    <Button disabled={disabled} onClick={() => void act((data) => (wish ? wishToGoal(data, wish, draft, now()) : saveGoal(data, draft, now(), id)), t.goals.done).then((saved) => saved && close())}>
       {t.go.save}
     </Button>
   );

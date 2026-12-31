@@ -1,3 +1,4 @@
+import { fromBank } from '../core/balances';
 import { addDays, type ISODate, maxDate, minDate, weekStartOf } from '../core/dates';
 import { bankFor, comingBack, coverFor, type GoalView, mostIn } from '../core/goals';
 import { type Cents, sum } from '../core/money';
@@ -177,7 +178,7 @@ export function buyWithGoal(data: VaultData, id: Id, what: Bought, { today, now 
 /** It wasn't for the goal after all. Money you only said you moved is removed instead. */
 export function unlinkGoal(data: VaultData, txId: Id): Change[] {
   const tx = data.transaction.get(txId);
-  if (!tx?.goal || (tx.goal.with && tx.source !== 'statement')) return [];
+  if (!tx?.goal || (tx.goal.with && !fromBank(tx))) return [];
   return evened(data, [put('transaction', { ...tx, goal: undefined, since: undefined }), ...unmoved(data, [tx])]);
 }
 

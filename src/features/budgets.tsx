@@ -15,25 +15,32 @@ import { iconOf } from '../ui/icons';
 import { Sheet, useClose } from '../ui/Sheet';
 import { Goals } from './goals';
 import { byPressure } from './home';
+import { Wishes } from './wishes';
 
 /** Not worth a budget below this much a month. */
 const WORTH_IT = 2000;
 const IDEAS = 4;
 
-const VIEWS = ['limits', 'goals'] as const;
+const VIEWS = ['limits', 'goals', 'wishes'] as const;
+type View = (typeof VIEWS)[number];
+/** What the + at the top adds, in each. */
+const ADDS = { limits: 'budget', goals: 'goal', wishes: 'wish' } as const;
 
 export function Budgets() {
   const { open } = useApp();
   const { t } = useLang();
-  const view = useView() === 'goals' ? 'goals' : 'limits';
+  const named = useView();
+  const view: View = VIEWS.find((one) => one === named) ?? 'limits';
+  const add = { limits: t.budgets.add, goals: t.goals.add, wishes: t.wishes.add }[view];
+  const names = { limits: t.goals.limits, goals: t.goals.goals, wishes: t.wishes.wishes };
   return (
     <>
       <header className="top">
         <h1>{t.budgets.title}</h1>
-        <IconButton icon={Plus} label={view === 'goals' ? t.goals.add : t.budgets.add} onClick={() => open({ sheet: view === 'goals' ? 'goal' : 'budget' })} />
+        <IconButton icon={Plus} label={add} onClick={() => open({ sheet: ADDS[view] })} />
       </header>
-      <Segmented label={t.goals.show} value={view} options={VIEWS.map((value) => ({ value, label: t.goals[value] }))} onChange={(next) => go('budgets', next === 'goals' ? next : '')} />
-      {view === 'goals' ? <Goals /> : <Limits />}
+      <Segmented label={t.goals.show} value={view} options={VIEWS.map((value) => ({ value, label: names[value] }))} onChange={(next) => go('budgets', next === 'limits' ? '' : next)} />
+      {view === 'goals' ? <Goals /> : view === 'wishes' ? <Wishes /> : <Limits />}
     </>
   );
 }

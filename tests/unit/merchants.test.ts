@@ -103,6 +103,22 @@ describe('what kind of money it is', () => {
     expect(identify(account('Paiement div.', 'Intact Assurance', -12000))).toMatchObject({ category: 'car' });
   });
 
+  test('the website has other words for the same things', () => {
+    expect(identify(account('dt trnsfr cl', 'Bm-Pai. Carte Crd/Ldc', -6000))).toMatchObject({ kind: 'transfer', merchant: 'card-payment' });
+    expect(identify(account('paiement carte de cr.', '', -3500))).toMatchObject({ kind: 'transfer', merchant: 'card-payment' });
+    expect(identify(account('dt trnsfr cl', 'Bidule', -6000))).toMatchObject({ kind: 'transfer', merchant: 'transfer-out' });
+    expect(identify(onCard('paiement du - *****00*000', 6000))).toMatchObject({ kind: 'transfer', merchant: 'card-payment' });
+    expect(identify(account('retrait', 'Virement Interac Grat.', -6000))).toMatchObject({ kind: 'expense', merchant: 'interac-out' });
+    expect(identify(account('depot', 'Virement Interac Grat.', 4500))).toMatchObject({ kind: 'income', merchant: 'interac-in' });
+    for (const back of ['correction', 'retour pdv', 'Retour point de vente']) {
+      expect(identify(account(back, 'Opos Uber Canada/Ubereats', 2140))).toMatchObject({ kind: 'expense', name: 'Uber Eats', reversal: true });
+    }
+    // A cheque that comes back isn't from a shop.
+    expect(identify(account('retour cheque', 'Bidule', 2140)).reversal).toBeUndefined();
+    expect(identify(account('achat pdv', 'Opos Librairie du Vieux M', -2410))).toMatchObject({ name: 'Librairie du Vieux M', merchant: 'librairie du vieux m' });
+    expect(identify(account('achat pdv', 'Opos Uberdirectca_pass', -1000))).toMatchObject({ name: 'Uber One', category: 'subs', subscription: true });
+  });
+
   test('a ready-to-wear shop is not a loan', () => {
     expect(identify(account('Achat', 'Pret-a-porter Bidule Magog QCCA', -5000)).category).not.toBe('debt');
     expect(identify(onCard('PRÊT À PORTER BIDULE MAGOG QC')).category).not.toBe('debt');

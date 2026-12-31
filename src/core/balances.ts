@@ -8,16 +8,20 @@ import type { DatedMoney } from './weekly';
 /** A purchase can take this many days to show up at the bank. */
 export const POSTING_DAYS = 5;
 
+/** The bank printed this line, on a statement or in a download. */
+export const fromBank = ({ source }: Transaction): boolean => source === 'statement' || source === 'download';
+
 /** Cash you spend was taken from a machine at most this long before. */
 const CASH_DAYS = 14;
 
 /** True when a transaction isn't in the account's last known balance yet. */
 export function isAfterBalance(account: Account, tx: Transaction): boolean {
-  // Added by hand shortly before the statement ended, and not on it: the bank hasn't posted it yet.
-  if (tx.source === 'quick' && account.balanceFrom === 'statement' && tx.date > addDays(account.balanceDate, -POSTING_DAYS)) return true;
+  // Added by hand, or seen in a download, shortly before the statement ended, and not on it: the bank hadn't posted it yet.
+  const early = tx.source === 'quick' ? account.balanceFrom !== 'you' : tx.source === 'download' && account.balanceFrom === 'statement';
+  if (early && tx.date > addDays(account.balanceDate, -POSTING_DAYS)) return true;
   if (tx.date !== account.balanceDate) return tx.date > account.balanceDate;
-  // Same day: a statement already holds the whole day. A typed balance holds what was entered before it.
-  return account.balanceFrom === 'you' && (tx.source !== 'statement' || !!tx.typed) && tx.createdAt > account.balanceAt;
+  // Same day: the bank's own balance already holds the whole day. A typed one holds what was entered before it.
+  return account.balanceFrom === 'you' && (!fromBank(tx) || !!tx.typed) && tx.createdAt > account.balanceAt;
 }
 
 export function balanceOf(account: Account, txs: Iterable<Transaction>): Cents {
@@ -38,7 +42,7 @@ export function goalSides(accounts: readonly Account[], txs: readonly Transactio
   return txs.flatMap((tx) => {
     const other = accounts.find(({ id }) => id === tx.goal?.with);
     if (!other) return [];
-    const real = txs.find((one) => one.accountId === other.id && one.source === 'statement' && one.cents === -tx.cents && !taken.has(one.id) && daysOff(tx, one) <= POSTING_DAYS);
+    const real = txs.find((one) => one.accountId === other.id && fromBank(one) && one.cents === -tx.cents && !taken.has(one.id) && daysOff(tx, one) <= POSTING_DAYS);
     if (real) taken.add(real.id);
     return real ? [] : [{ ...tx, id: `${tx.id}:kept`, accountId: other.id, cents: -tx.cents, source: 'quick' as const }];
   });
@@ -211,7 +215,7 @@ function pairUp(outs: readonly Transaction[], ins: readonly Transaction[], days:
 /** Money you moved from one of your banks to the other. The banks call it a withdrawal and a deposit. */
 export function ownTransfers(accounts: readonly Account[], txs: readonly Transaction[]): Set<Id> {
   const banks = new Set(accounts.filter(({ type }) => type === 'chequing' || type === 'savings').map(({ id }) => id));
-  const open = txs.filter((tx) => banks.has(tx.accountId) && (tx.goal?.with || (tx.categoryBy !== 'you' && tx.source === 'statement')));
+  const open = txs.filter((tx) => banks.has(tx.accountId) && (tx.goal?.with || (tx.categoryBy !== 'you' && fromBank(tx))));
   const pairs = pairUp(
     open.filter((tx) => tx.cents < 0 && ['interac-out', 'transfer-out', 'withdrawal'].includes(tx.merchant)),
     open.filter((tx) => tx.cents > 0 && ['interac-in', 'transfer-in', 'deposit'].includes(tx.merchant)),

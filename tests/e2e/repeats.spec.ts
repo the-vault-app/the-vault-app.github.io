@@ -84,7 +84,7 @@ test('a purchase can become a bill', async ({ page }) => {
   await row('Musique Zed').click();
   await button(t.tx.repeats).click();
   await expect(page.getByLabel(t.repeats.name)).toHaveValue('Musique Zed');
-  await expect(page.getByLabel(t.repeats.amount)).toHaveValue('12.64');
+  await expect(page.getByLabel(t.repeats.amount)).toHaveValue('12.84');
   await button(t.go.save).click();
   // Back on the purchase, which now says what it counts as.
   await expect(sheet()).toContainText(t.tx.bill);

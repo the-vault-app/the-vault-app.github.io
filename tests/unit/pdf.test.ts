@@ -6,10 +6,10 @@ import { bmoCard, bmoChequing, type Card, type Ledger, letter, type Row, scan, s
 const ledgerRows: Row[] = [
   { date: [2, 12], type: 'Achat point de vente', text: 'Xpos Winners 204 Magog QCCA', cents: -8425 },
   { date: [2, 12], type: 'Paiement div.', text: 'ebay Commerce CA', cents: 3150 },
-  { date: [5, 12], type: 'Pment Crt Cr./LDC', cents: -5500 },
+  { date: [5, 12], type: 'Pment Crt Cr./LDC', cents: -5450 },
   { date: [9, 12], type: 'Retrait', text: '12345678 Virement Interac Grat.', cents: -120000 },
   { date: [30, 12], type: 'Depot', text: '87654321 Virement Interac Grat.', cents: 175000 },
-  { date: [2, 1], type: 'Achat point de vente', text: 'Opos Spotify P0AA00000 Stockholm SE', cents: -1264 },
+  { date: [2, 1], type: 'Achat point de vente', text: 'Opos Spotify P0AA00000 Stockholm SE', cents: -1284 },
 ];
 const ledger: Ledger = { lang: 'fr', year: 2030, from: [1, 12, 2030], to: [3, 1, 2031], number: '10001 00022 33', opening: 354321, rows: ledgerRows };
 

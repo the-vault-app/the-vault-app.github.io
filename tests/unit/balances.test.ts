@@ -57,7 +57,7 @@ describe('credit card', () => {
   });
 
   test('interest joins the old debt, a refund lowers new purchases', () => {
-    expect(cardState(card, [on('2030-11-12', -4000), on('2030-11-13', 1500), on('2030-11-30', -2700, { merchant: 'interest' })])).toEqual({ owed: 155200, carried: 152700, fresh: 2500 });
+    expect(cardState(card, [on('2030-11-12', -4000), on('2030-11-13', 1500), on('2030-11-30', -2650, { merchant: 'interest' })])).toEqual({ owed: 155150, carried: 152650, fresh: 2500 });
   });
 
   test('a card paid off in full has nothing left, and can go above zero', () => {

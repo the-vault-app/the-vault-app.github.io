@@ -1,15 +1,16 @@
 import { ArrowDownLeft, ArrowLeftRight, FileUp, ReceiptText, Scale, Search, SearchX, X } from 'lucide-react';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../app/context';
-import { pickPdfs } from '../app/files';
+import { pickBankFiles } from '../app/files';
 import { useLang } from '../app/lang';
 import { accountName, categoryName, txName } from '../app/names';
 import { type ISODate, monthOf } from '../core/dates';
 import { sum } from '../core/money';
 import { fold } from '../core/text';
-import type { Transaction, VaultData } from '../data/model';
+import type { Id, Transaction, VaultData } from '../data/model';
 import { Button, Chip, cx, Disc, Empty, IconButton, Row, Tile } from '../ui/bits';
 import { iconOf } from '../ui/icons';
+import { Sheet } from '../ui/Sheet';
 
 const PAGE = 60;
 type Filter = 'all' | 'spending' | 'in' | 'unsorted';
@@ -65,11 +66,11 @@ export function Activity() {
     <>
       <header className="top">
         <h1>{t.activity.title}</h1>
-        <IconButton icon={FileUp} label={t.activity.add} onClick={() => void pickPdfs(open)} />
+        <IconButton icon={FileUp} label={t.activity.add} onClick={() => void pickBankFiles(open)} />
       </header>
       {txs.length === 0 ? (
         <Empty icon={ReceiptText} title={t.activity.empty} text={t.activity.emptyText}>
-          <Button onClick={() => void pickPdfs(open)}>{t.activity.add}</Button>
+          <Button onClick={() => void pickBankFiles(open)}>{t.activity.add}</Button>
         </Empty>
       ) : (
         <>
@@ -140,5 +141,22 @@ function More({ label, onMore }: { label: string; onMore: () => void }) {
     <button ref={button} type="button" className="btn plain" onClick={onMore}>
       {label}
     </button>
+  );
+}
+
+/** A few purchases next to each other, to compare them. */
+export function LinesSheet({ title, ids, onClose }: { title: string; ids: readonly Id[]; onClose: () => void }) {
+  const { data, summary, open } = useApp();
+  const { t, money, date } = useLang();
+  return (
+    <Sheet title={title} onClose={onClose}>
+      <Tile className="rows">
+        {summary.txs
+          .filter(({ id }) => ids.includes(id))
+          .map((tx) => (
+            <Row key={tx.id} icon={<Disc icon={txIcon(tx, data)} />} title={date(tx.date, 'full')} sub={accountName(data.account.get(tx.accountId)!, t)} value={money(tx.cents)} chevron onClick={() => open({ sheet: 'tx', id: tx.id })} />
+          ))}
+      </Tile>
+    </Sheet>
   );
 }

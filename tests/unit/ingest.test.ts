@@ -89,12 +89,12 @@ describe('accounts', () => {
       [
         { date: '2030-12-03', type: '', text: 'BIDULE.COM 123', cents: -5000 },
         { date: '2030-12-20', type: '', text: 'SCOTIABANK TRANSIT 10001 MAGOG PQ', cents: 8000 },
-        { date: '2030-12-30', type: '', text: 'INTERETS SUR ACHATS', cents: -2700 },
+        { date: '2030-12-30', type: '', text: 'INTERETS SUR ACHATS', cents: -2650 },
       ],
       { type: 'card', last4: '1234', opening: -150000, from: '2030-12-01', to: '2030-12-31', minPayment: 8100, dueDate: '2031-01-20' },
     ), 'h2');
-    // 150000 - 8000 paid + 2700 interest
-    expect(second.data.account.get(card!.id)).toMatchObject({ balance: -149700, carried: 144700 });
+    // 150000 - 8000 paid + 2650 interest
+    expect(second.data.account.get(card!.id)).toMatchObject({ balance: -149650, carried: 144650 });
     expect(second.review.bill).toMatchObject({ cents: 8100, anchor: '2031-01-20' });
     expect(second.data.recurring.size).toBe(1);
   });
@@ -254,11 +254,11 @@ describe('quick adds', () => {
     });
 
     test('is never mistaken for a bill, a withdrawal, or something on another account', () => {
-      const bill = put('recurring', makeRepeat({ merchant: 'winners', cents: 1264, anchor: '2030-11-04' }));
-      expect(importInto(typed(-1250, bill), statement([buy('2030-11-04', -1264)])).review.matched).toBe(0);
+      const bill = put('recurring', makeRepeat({ merchant: 'winners', cents: 1284, anchor: '2030-11-04' }));
+      expect(importInto(typed(-1250, bill), statement([buy('2030-11-04', -1284)])).review.matched).toBe(0);
       expect(importInto(typed(-2100), statement([{ date: '2030-11-04', type: 'Retrait GAB', text: '', cents: -2000 }])).review.matched).toBe(0);
       const onCard = world(put('account', account()), put('account', account({ id: 'card', type: 'card', spendable: false })), put('transaction', quick({ accountId: 'card' })));
-      expect(importInto(onCard, statement([buy('2030-11-04', -1264)])).review.matched).toBe(0);
+      expect(importInto(onCard, statement([buy('2030-11-04', -1284)])).review.matched).toBe(0);
     });
   });
 

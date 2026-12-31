@@ -8,7 +8,7 @@ const installed = (page: Page) => page.evaluate(async () => {
   while (!navigator.serviceWorker.controller) await new Promise((later) => requestAnimationFrame(later));
 });
 
-test('everything works without a connection, PDFs included', async ({ page }) => {
+test('everything works without a connection, PDFs and downloads included', async ({ page }) => {
   const server = await site();
   const t = await openSample(page, { url: server.url });
   await installed(page);
@@ -23,11 +23,18 @@ test('everything works without a connection, PDFs included', async ({ page }) =>
   await expect(sheet()).toContainText('1 new');
   await button('Add 1 transaction').click();
   await closed();
+  await pick(page, () => settings(t.settings.addStatement), { name: 'export.csv', mimeType: 'text/csv', buffer: Buffer.from('Date,Description,Withdrawals,Deposits\n2030-11-19,BOUTIQUE SUD,33.10,\n') });
+  await button('Scotia chequing').click();
+  await expect(sheet()).toContainText('1 new');
+  await button('Add 1 transaction').click();
+  await closed();
   await page.reload();
   await typePin(page);
   await tab('activity');
   await page.getByRole('searchbox').fill('epicerie nord');
   await expect(row('Epicerie Nord')).toBeVisible();
+  await page.getByRole('searchbox').fill('boutique sud');
+  await expect(row('Boutique Sud')).toBeVisible();
 });
 
 test('it only ever talks to its own address', async ({ page, context }) => {

@@ -4,6 +4,7 @@ import type { RepeatSuggestion } from '../core/repeats';
 import { summarize, type Summary } from '../core/summary';
 import type { RepeatDraft } from '../data/actions';
 import { type Change, type Id, inverse, type VaultData } from '../data/model';
+import type { WishDraft } from '../features/wishes';
 import { useLang } from './lang';
 import { toast } from './toast';
 import { useToday } from './today';
@@ -11,20 +12,29 @@ import { vault } from './vault';
 
 /** Everything that opens on top of a screen. */
 export type SheetRequest =
-  | { sheet: 'quick' }
+  /** `wish`: buying that one. */
+  | { sheet: 'quick'; wish?: Id }
   | { sheet: 'import'; files: File[] }
+  | { sheet: 'fetch' }
   | { sheet: 'history' }
   | { sheet: 'balances' }
   | { sheet: 'start' }
   | { sheet: 'why' }
   | { sheet: 'lasts' }
   | { sheet: 'split' }
-  | { sheet: 'goal'; id?: Id }
+  /** `wish`: a new one, to save for it. */
+  | { sheet: 'goal'; id?: Id; wish?: Id }
   | { sheet: 'goal-move'; id: Id; way: 'in' | 'out' }
   | { sheet: 'goal-place'; id: Id; place: Id | undefined }
   | { sheet: 'goal-buy'; id: Id }
   | { sheet: 'plan'; mode?: 'savings' | 'pay' }
   | { sheet: 'tx'; id: Id }
+  /** A few purchases, side by side. */
+  | { sheet: 'lines'; title: string; ids: readonly Id[] }
+  | { sheet: 'wish'; id?: Id; draft?: WishDraft }
+  | { sheet: 'worth' }
+  | { sheet: 'free' }
+  | { sheet: 'alerts' }
   | { sheet: 'budget'; categoryId?: Id }
   | { sheet: 'bill'; id: Id; due: ISODate; paid?: Id | undefined }
   | { sheet: 'repeat'; id?: Id; found?: RepeatSuggestion; draft?: Partial<RepeatDraft> }

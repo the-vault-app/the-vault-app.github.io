@@ -128,7 +128,7 @@ export function paymentBook({ accounts, repeats, matches, batches, payerOf, toda
       const payer = payerOf(onDay(repeat, due));
       const out = repeat.settled?.find((one) => one.due === due && one.date)?.date;
       if (out || !payer) return out ?? due;
-      const lastDays = payer.balanceFrom === 'statement' && due > addDays(payer.balanceDate, -LATE_DAYS);
+      const lastDays = payer.balanceFrom !== 'you' && due > addDays(payer.balanceDate, -LATE_DAYS);
       return lastDays || waits(repeat, due) ? maxDate(due, addDays(payer.balanceDate, 1)) : due;
     },
   };

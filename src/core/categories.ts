@@ -20,4 +20,7 @@ export const CATEGORIES = [
 
 export type BuiltinCategory = (typeof CATEGORIES)[number]['id'];
 
+/** What you can't do without. Your own categories never are. */
+export const isEssential = (id: string): boolean => CATEGORIES.some((category) => category.id === id && category.essential);
+
 export const isBuiltin = (id: string): id is BuiltinCategory => CATEGORIES.some((category) => category.id === id);

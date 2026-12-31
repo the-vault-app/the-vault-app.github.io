@@ -36,7 +36,7 @@ export function sample(): Change[] {
     if (age % 14 === 11) add(day, -11875, 'Prêt Zed', 'debt', { merchant: 'pret zed' });
     if (day.endsWith('-03')) add(day, -9840, 'Assurance Bidule', 'car', { merchant: 'assurance bidule' });
     if (day.endsWith('-06')) add(day, -4599, 'Gym Zed', 'health', { merchant: 'gym zed' });
-    if (day.endsWith('-08')) add(day, -1264, 'Musique Zed', 'subs', { merchant: 'musique zed' });
+    if (day.endsWith('-08')) add(day, -1284, 'Musique Zed', 'subs', { merchant: 'musique zed' });
     if (age % 7 === 4 && day < '2030-10-01') add(day, 64000, 'Paie Machin inc.', 'other', { merchant: 'paie machin', incomeType: 'pay' });
   }
   add('2030-11-16', 15000, 'Interac received', 'other', { merchant: 'interac-in', raw: 'Virement Interac reçu', incomeType: 'other', unsure: true });
